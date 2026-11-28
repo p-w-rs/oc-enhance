@@ -1,6 +1,6 @@
 {
   "name": "oc-enhance",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -31,7 +31,8 @@
     "pixi.lock",
     "npm-shrinkwrap.json",
     "tsconfig.json",
-    "vite.config.ts"
+    "vite.config.ts",
+    "tools"
   ],
   "engines": {
     "node": ">=24"

@@ -1,5 +1,6 @@
 // The meaning-based search engine: ColGrep (LightOn), ONNX Runtime (Microsoft) and the LateOn-Code-edge model,
-// downloaded once per computer into <data>/search with pinned checksums. Nothing is installed system-wide.
+// downloaded once per computer into <data>/search with pinned checksums and unpacked with the plugin's own bsdtar.
+// Nothing is installed system-wide.
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { createWriteStream } from "node:fs"
@@ -7,6 +8,7 @@ import { chmod, copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile 
 import { join } from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
+import { unzipSync } from "fflate"
 
 export const COLGREP_VERSION = "1.8.5"
 export const ORT_VERSION = "1.23.2"
@@ -27,14 +29,19 @@ const MODEL_FILES: Readonly<Record<string, string>> = {
   "2_Dense/config.json": "468e536293d2aae980aac3577250d2d1305b562e30eafc782feefcf15a5a9ba8",
   "2_Dense/model.safetensors": "a7a388138b3c4bb1a81c8c3bcb9de123f1e652b9e9464a72707ca19ee86a26b1",
 }
-interface Platform { readonly colgrep: string; readonly colgrepSha256: string; readonly ort: string; readonly ortSha256: string }
+/**
+ * `ortWheel`: Microsoft's ONNX Runtime Python wheel on PyPI (path under files.pythonhosted.org/packages), which carries the
+ * same C library as the GitHub release archives. Microsoft removed its GitHub repository and releases in November 2026.
+ */
+interface Platform { readonly colgrep: string; readonly colgrepSha256: string; readonly ortWheel: string; readonly ortSha256: string }
 const PLATFORMS: Readonly<Record<string, Platform>> = {
-  "darwin-arm64": { colgrep: "aarch64-apple-darwin", colgrepSha256: "2cd013c820a6ba9d4066c58ce7e6b75ea614dd77a9a18a88836e005f1ef126bc", ort: "osx-arm64", ortSha256: "b4d513ab2b26f088c66891dbbc1408166708773d7cc4163de7bdca0e9bbb7856" },
-  "darwin-x64": { colgrep: "x86_64-apple-darwin", colgrepSha256: "6f23777e87a7cee9c31846514bc0a70736df71f201abfff6aedb51dc27ec6c2a", ort: "osx-x86_64", ortSha256: "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6" },
-  "linux-x64": { colgrep: "x86_64-unknown-linux-gnu", colgrepSha256: "532e1da739f6b5d489cdaefd20c5918fa1bb0ff9f456c89098eb49a6379ae205", ort: "linux-x64", ortSha256: "1fa4dcaef22f6f7d5cd81b28c2800414350c10116f5fdd46a2160082551c5f9b" },
-  "linux-arm64": { colgrep: "aarch64-unknown-linux-gnu", colgrepSha256: "90ccb4132ca34c5202ca3d9789e722446dfed85b3be6247321ee55e1a909f34b", ort: "linux-aarch64", ortSha256: "7c63c73560ed76b1fac6cff8204ffe34fe180e70d6582b5332ec094810241e5c" },
+  "darwin-arm64": { colgrep: "aarch64-apple-darwin", colgrepSha256: "2cd013c820a6ba9d4066c58ce7e6b75ea614dd77a9a18a88836e005f1ef126bc", ortWheel: "1b/9e/f748cd64161213adeef83d0cb16cb8ace1e62fa501033acdd9f9341fff57/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_arm64.whl", ortSha256: "b8f029a6b98d3cf5be564d52802bb50a8489ab73409fa9db0bf583eabb7c2321" },
+  "darwin-x64": { colgrep: "x86_64-apple-darwin", colgrepSha256: "6f23777e87a7cee9c31846514bc0a70736df71f201abfff6aedb51dc27ec6c2a", ortWheel: "91/9d/a81aafd899b900101988ead7fb14974c8a58695338ab6a0f3d6b0100f30b/onnxruntime-1.23.2-cp312-cp312-macosx_13_0_x86_64.whl", ortSha256: "218295a8acae83905f6f1aed8cacb8e3eb3bd7513a13fe4ba3b2664a19fc4a6b" },
+  "linux-x64": { colgrep: "x86_64-unknown-linux-gnu", colgrepSha256: "532e1da739f6b5d489cdaefd20c5918fa1bb0ff9f456c89098eb49a6379ae205", ortWheel: "ef/88/9cc25d2bafe6bc0d4d3c1db3ade98196d5b355c0b273e6a5dc09c5d5d0d5/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", ortSha256: "0f9b4ae77f8e3c9bee50c27bc1beede83f786fe1d52e99ac85aa8d65a01e9b77" },
+  "linux-arm64": { colgrep: "aarch64-unknown-linux-gnu", colgrepSha256: "90ccb4132ca34c5202ca3d9789e722446dfed85b3be6247321ee55e1a909f34b", ortWheel: "3c/35/4e40f2fba272a6698d62be2cd21ddc3675edfc1a4b9ddefcc4648f115315/onnxruntime-1.23.2-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", ortSha256: "76ff670550dc23e58ea9bc53b5149b99a44e63b34b524f7b8547469aaa0dcb8c" },
 }
 const RUNTIME = `runtime-${COLGREP_VERSION}-${ORT_VERSION}-${MODEL.revision.slice(0, 8)}`
+const ORT_LIBRARY = /^libonnxruntime\.(\d+\.\d+\.\d+\.dylib|so\.\d+\.\d+\.\d+)$/
 
 export interface Download { readonly name: string; readonly url: string; readonly sha256: string; readonly path: string }
 export interface BackendStatus {
@@ -53,7 +60,7 @@ export function downloads(platform = platformKey()): Download[] {
   if (!spec) throw new Error(`Meaning-based search is not available for ${platform}; keyword search still works`)
   return [
     { name: "search engine (ColGrep)", url: `https://github.com/lightonai/next-plaid/releases/download/v${COLGREP_VERSION}/colgrep-${spec.colgrep}.tar.xz`, sha256: spec.colgrepSha256, path: `colgrep-${spec.colgrep}.tar.xz` },
-    { name: "ONNX Runtime", url: `https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-${spec.ort}-${ORT_VERSION}.tgz`, sha256: spec.ortSha256, path: `onnxruntime-${spec.ort}-${ORT_VERSION}.tgz` },
+    { name: "ONNX Runtime", url: `https://files.pythonhosted.org/packages/${spec.ortWheel}`, sha256: spec.ortSha256, path: spec.ortWheel.split("/").pop()! },
     ...Object.entries(MODEL_FILES).map(([file, sha256]) => ({ name: `model ${file}`, url: `https://huggingface.co/${MODEL.repository}/resolve/${MODEL.revision}/${file}`, sha256, path: `model/${file}` })),
   ]
 }
@@ -94,7 +101,11 @@ export class Backend {
   #installing?: { step: string; done: number; total: number }
   #error?: string
   #task?: Promise<void>
-  constructor(readonly directory: string, readonly platform = platformKey()) {}
+  /**
+   * `tar` finds the plugin's own bsdtar (libarchive, installed with Pixi), which unpacks .tar.xz and .tgz by itself;
+   * without one (still installing, or none given) the system's tar is used.
+   */
+  constructor(readonly directory: string, readonly platform = platformKey(), readonly tar?: () => Promise<string | undefined>) {}
 
   get runtimeDir() { return join(this.directory, RUNTIME) }
 
@@ -138,9 +149,13 @@ export class Backend {
       await rm(staging, { recursive: true, force: true })
       await mkdir(join(staging, "unpack"), { recursive: true, mode: 0o700 })
       try {
-        for (const item of items.slice(0, 2)) await run("tar", ["-xf", join(cache, item.path), "-C", join(staging, "unpack")], staging)
+        const tar = await this.tar?.().catch(() => undefined) ?? "tar"
+        await run(tar, ["-xf", join(cache, items[0]!.path), "-C", join(staging, "unpack")], staging)
+        // The wheel is a zip file: only ONNX Runtime's C library is taken out of it.
+        const wheel = unzipSync(new Uint8Array(await readFile(join(cache, items[1]!.path))), { filter: file => ORT_LIBRARY.test(file.name.split("/").pop()!) })
+        for (const [name, data] of Object.entries(wheel)) await writeFile(join(staging, "unpack", name.split("/").pop()!), data)
         const colgrep = await find(join(staging, "unpack"), name => name === "colgrep")
-        const ort = await find(join(staging, "unpack"), name => /^libonnxruntime\.(\d+\.\d+\.\d+\.dylib|so\.\d+\.\d+\.\d+)$/.test(name))
+        const ort = await find(join(staging, "unpack"), name => ORT_LIBRARY.test(name))
         if (!colgrep || !ort) throw new Error("The downloaded archives did not contain the expected files")
         await mkdir(join(staging, "bin")); await mkdir(join(staging, "lib")); await mkdir(join(staging, "model", "1_Dense"), { recursive: true }); await mkdir(join(staging, "model", "2_Dense"))
         await copyFile(colgrep, join(staging, "bin", "colgrep")); await chmod(join(staging, "bin", "colgrep"), 0o755)

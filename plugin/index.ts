@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
 import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
@@ -12,19 +13,30 @@ import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex } from "./search.js"
 import { dataDirectory, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
 import { installTerminals } from "./terminal-tools.js"
+import { ToolEnv } from "./toolenv.js"
 
 export { PLUGIN_ID, VERSION }
 
 export interface EnhanceOptions {
   /** Absolute path; default `$XDG_DATA_HOME/oc-enhance`. */
   readonly dataDirectory?: string
+  /** Absolute path for the plugin's own bsdtar; default `<dataDirectory>/tools`. */
+  readonly toolsDirectory?: string
 }
 
 export function parseOptions(raw: unknown): EnhanceOptions {
   const options = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>
-  if (options.dataDirectory !== undefined && (typeof options.dataDirectory !== "string" || !isAbsolute(options.dataDirectory))) throw new Error(`${PLUGIN_ID}: dataDirectory must be an absolute path`)
-  return options.dataDirectory ? { dataDirectory: options.dataDirectory as string } : {}
+  for (const key of ["dataDirectory", "toolsDirectory"]) {
+    if (options[key] !== undefined && (typeof options[key] !== "string" || !isAbsolute(options[key] as string))) throw new Error(`${PLUGIN_ID}: ${key} must be an absolute path`)
+  }
+  return {
+    ...(options.dataDirectory ? { dataDirectory: options.dataDirectory as string } : {}),
+    ...(options.toolsDirectory ? { toolsDirectory: options.toolsDirectory as string } : {}),
+  }
 }
+
+/** The plugin's own command-line tools (bsdtar, to unpack the search engine), described in tools/. */
+export const TOOLS_MANIFEST = fileURLToPath(new URL("../tools/", import.meta.url))
 
 const REMINDER_GUIDE = "Reminders (oc-enhance): when you say you will check on something later (a long job, a deployment, a download, a follow-up), set a reminder with the reminder tool and end your turn; you are woken with your message when it is due, even after a restart. Don't wait with sleep loops in the shell, and don't promise to check later without setting one."
 const warn = (message: string, error?: unknown) => console.warn(`[${PLUGIN_ID}] ${message}${error ? `: ${error instanceof Error ? error.message : String(error)}` : ""}`)
@@ -41,7 +53,10 @@ export function createPlugin(): Plugin.Plugin {
         const options = parseOptions(ctx.options)
         const data = dataDirectory(options.dataDirectory)
         const settings = await SettingsStore.open(data)
-        const backend = new Backend(join(data, "search"))
+        // The installer sets up the plugin's own bsdtar; this repairs a missing one and removes old versions.
+        const tools = new ToolEnv({ plugin: PLUGIN_ID, manifestDir: TOOLS_MANIFEST, dir: options.toolsDirectory ?? join(data, "tools") })
+        void tools.ensure().then(() => tools.prune()).catch(error => warn("could not install its own bsdtar", error))
+        const backend = new Backend(join(data, "search"), undefined, () => tools.binWhenReady("bsdtar"))
         const indexes = join(data, "indexes")
         const notes = new TaskNotes(ctx.storage as unknown as KV, {
           parent: async id => (await ctx.session.get({ sessionID: id as never })).parentID ?? undefined,

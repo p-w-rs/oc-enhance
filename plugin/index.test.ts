@@ -1,11 +1,13 @@
-import { after, test } from "node:test"
+import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { Plugin } from "@opencode/plugin"
 import plugin, { createPlugin, parseOptions, PLUGIN_ID } from "./index.js"
+import { ToolEnv } from "./toolenv.js"
 import { docx } from "./testdocs.js"
 
 const dirs: string[] = []
@@ -13,6 +15,10 @@ after(async () => { await Promise.all(dirs.map(dir => rm(dir, { recursive: true,
 const scratch = async () => { const dir = await mkdtemp(join(tmpdir(), "oce-")); dirs.push(dir); return dir }
 
 type Tool = { name: string; execute: (input: unknown, context: unknown) => Promise<{ content: string }> }
+
+/** The plugin's own bsdtar, installed once per tools version and shared by the test runs. */
+const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
+before(async () => { await new ToolEnv({ plugin: "oc-enhance", manifestDir: fileURLToPath(new URL("../tools/", import.meta.url)), dir: TOOLS_DIR }).ensure(line => console.log(line)) })
 
 async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string } = {}) {
   const data = await scratch()
@@ -38,7 +44,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
   const listeners = new Set<(event: { type: string }) => void>()
   const emit = (event: { type: string; data?: unknown }) => { for (const listener of [...listeners]) listener(event) }
   const ctx = {
-    options: { dataDirectory: data },
+    options: { dataDirectory: data, toolsDirectory: TOOLS_DIR },
     event: {
       subscribe: (options: { types?: string[]; signal?: AbortSignal } = {}) => ({
         async *[Symbol.asyncIterator]() {
@@ -105,6 +111,8 @@ test("identity and options", () => {
   assert.equal(plugin.id, PLUGIN_ID)
   assert.deepEqual(parseOptions({}), {})
   assert.throws(() => parseOptions({ dataDirectory: "relative" }), /absolute/)
+  assert.throws(() => parseOptions({ toolsDirectory: "relative" }), /toolsDirectory must be an absolute path/)
+  assert.deepEqual(parseOptions({ toolsDirectory: "/x/tools" }), { toolsDirectory: "/x/tools" })
 })
 
 test("all features on by default: tools and guidance; turning features off removes them", async () => {

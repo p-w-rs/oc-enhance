@@ -1,0 +1,9 @@
+# oc-enhance's own command-line tools: installed with Pixi into the plugin's data folder, never system-wide.
+# bsdtar (libarchive) unpacks the search engine's downloads (.tar.xz and .tgz) without the system's tar or xz.
+[workspace]
+name = "oc-enhance-tools"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64"]
+
+[dependencies]
+libarchive = "3.*"

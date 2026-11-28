@@ -20,11 +20,11 @@ Since 1.4.0, Pixi know-how is its own plugin, [oc-pixi](https://github.com/p-w-r
 Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
-git clone https://github.com/p-w-rs/oc-enhance.git && cd oc-enhance
-pixi run --locked install          # runs the tests, then installs a verified snapshot into your OpenCode config
+pixi exec git clone https://github.com/p-w-rs/oc-enhance.git && cd oc-enhance   # git from conda-forge
+pixi run --locked install          # runs the tests, sets up its own tools, then installs a verified snapshot
 ```
 
-Restart OpenCode (or `/reload`). Everything is on by default; open **Settings → Enhance** to turn features off or to
+OpenCode picks up the change by itself (or use `/reload`). Everything is on by default; open **Settings → Enhance** to turn features off or to
 download meaning-based search.
 
 ```sh
@@ -34,8 +34,13 @@ pixi run --locked uninstall        # removes only this plugin's entry; settings 
 pixi run --locked doctor           # checks this computer
 ```
 
-Updating: `git pull && pixi run --locked install`. Settings, indexes and the search engine live in
+Updating: `pixi exec git pull && pixi run --locked install`. Settings, indexes and the search engine live in
 `~/.local/share/oc-enhance` (or `$XDG_DATA_HOME/oc-enhance`); task notes live in OpenCode's own plugin storage.
+
+Its own tools: `bsdtar` (libarchive from conda-forge, installed with Pixi into `~/.local/share/oc-enhance/tools`, about
+25 MB, once per version) unpacks the search engine's downloads, so no system `tar` or `xz` is needed. The installer sets
+it up, and the plugin repairs it when OpenCode loads it; older versions are removed automatically. Nothing is installed
+system-wide.
 
 ## Task notes, Pause and Resume
 
@@ -74,8 +79,10 @@ parsed in a separate worker thread with size, time and memory limits. OpenCode's
   that never says "if"). It needs a one-time download of about 290 MB: [ColGrep](https://github.com/lightonai/next-plaid)
   by LightOn (Apache-2.0), [ONNX Runtime](https://onnxruntime.ai) by Microsoft (MIT) and the
   [LateOn-Code-edge](https://huggingface.co/lightonai/LateOn-Code-edge) model (Apache-2.0). Every file is checked
-  against a pinned SHA-256. Use **Settings → Enhance → Download**, or `pixi run setup-search --user`. Available for
-  macOS (Apple Silicon and Intel) and Linux (x64 and arm64, glibc). Without it, keyword ranking (BM25) is used.
+  against a pinned SHA-256. ONNX Runtime 1.23.2 comes from Microsoft's own Python wheel on PyPI (only its C library is
+  kept), since Microsoft removed the ONNX Runtime repository and its release downloads from GitHub in November 2026.
+  Use **Settings → Enhance → Download**, or `pixi run setup-search --user`. Available for macOS (Apple Silicon and
+  Intel) and Linux (x64 and arm64, glibc). Without it, keyword ranking (BM25) is used.
 
 ## Development
 
