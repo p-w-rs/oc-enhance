@@ -47,7 +47,8 @@ export function recent(messages: unknown): Recent {
   for (let index = list.length - 1; index >= 0; index--) {
     const message = list[index]!
     // Our own cues and nudges come as system messages; plugin reminders and wake-ups are user-role text too.
-    if (message.role === "user" && textOf(message.content).trim() && !/^\s*<(reminder|shell|subagent|system-reminder)\b/.test(textOf(message.content))) { lastUser = index; break }
+    // Host notices (background results, a compaction's checkpoint summary) are user-role too, but not the user's words.
+    if (message.role === "user" && textOf(message.content).trim() && !/^\s*<(reminder|shell|subagent|system-reminder|background-result|conversation-checkpoint)\b/.test(textOf(message.content))) { lastUser = index; break }
   }
   const used = new Set<string>()
   let calls = 0
@@ -113,6 +114,26 @@ export function contentWords(text: string): Set<string> {
 }
 
 /**
+ * Skill families: a skill whose name prefixes others ("odin" for odin-performance and odin-targets, "jai" for
+ * jai-systems …). When a message names some families (e.g. "in Jai") but not others, skills of the families it does
+ * not name are left out: the same words (allocator, arena, context, temp) mean different things in each language.
+ * Skills outside any family are always allowed.
+ */
+export function familyFilter(index: readonly Capability[], message: string): (name: string) => boolean {
+  const names = index.filter(item => item.kind === "skill").map(item => item.name.slice("skill:".length))
+  const roots = names.filter(root => !EVERYDAY.has(root) && names.some(other => other.startsWith(`${root}-`)))
+  if (roots.length < 2) return () => true
+  const lower = message.toLowerCase()
+  const named = new Set(roots.filter(root => new RegExp(`(^|[^a-z0-9])${root.replace(/[^a-z0-9]/g, "\\$&")}($|[^a-z0-9])`).test(lower)))
+  if (!named.size) return () => true
+  return name => {
+    const bare = name.replace(/^skill:/, "")
+    const family = roots.filter(root => bare === root || bare.startsWith(`${root}-`)).sort((a, b) => b.length - a.length)[0]
+    return !family || named.has(family)
+  }
+}
+
+/**
  * Skills whose distinctive words the user's message uses, best first. A word counts by how few skills mention it (a
  * word in one skill's description says a lot, a word in ten says little); words of the skill's own name count double.
  * A skill is suggested only when its score is clearly high and clearly ahead of the others.
@@ -120,6 +141,7 @@ export function contentWords(text: string): Set<string> {
 export function skillMatches(index: readonly Capability[], message: string, options: { threshold?: number; max?: number } = {}): { name: string; score: number }[] {
   const skills = index.filter(item => item.kind === "skill")
   if (!skills.length) return []
+  const allowed = familyFilter(index, message)
   const docs = skills.map(skill => { const name = skill.name.slice("skill:".length); return { skill, name: contentWords(name.replace(/[-_]/g, " ") + " " + name), words: contentWords(`${name} ${skill.detail ?? skill.summary}`) } })
   const df = new Map<string, number>()
   for (const doc of docs) for (const word of doc.words) df.set(word, (df.get(word) ?? 0) + 1)
@@ -141,7 +163,7 @@ export function skillMatches(index: readonly Capability[], message: string, opti
     if (named) score += 6
     // One distinctive word is too little evidence ("release", "gaps" in a meta question) unless it is the name.
     return { name: doc.skill.name, score: distinct >= 2 || named ? score : 0 }
-  }).filter(item => item.score > 0).sort((a, b) => b.score - a.score)
+  }).filter(item => item.score > 0 && allowed(item.name)).sort((a, b) => b.score - a.score)
   const threshold = options.threshold ?? 6
   const top = scored[0]?.score ?? 0
   if (top < threshold) return []
@@ -175,7 +197,8 @@ export function ruleCues(index: readonly Capability[], recent: Recent): Cue[] {
       if (named || overlap >= 3) cues.push({ name: skill.name, why: `load the ${name} skill: ${skill.summary.slice(0, 120)}`, source: "rule" })
     }
   }
-  return cues.slice(0, 4)
+  const allowed = familyFilter(index, recent.user ?? "")
+  return cues.filter(cue => !cue.name.startsWith("skill:") || allowed(cue.name)).slice(0, 4)
 }
 
 /** The tail message the agent sees. */
@@ -262,7 +285,8 @@ export class TopOfMind {
     const merged = new Map<string, Cue>()
     for (const cue of ruleCues(index, recent)) merged.set(cue.name, cue)
     const fromModel = state.model && (state.model.key === key || recent.calls - state.model.calls <= 6) ? state.model.cues : []
-    for (const cue of fromModel) if (!merged.has(cue.name) && !recent.used.has(cue.name)) merged.set(cue.name, cue)
+    const allowed = familyFilter(index, recent.user ?? "")
+    for (const cue of fromModel) if (!merged.has(cue.name) && !recent.used.has(cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
     const chosen = [...merged.values()].filter(cue => (state!.shown.get(cue.name) ?? 0) < 2).slice(0, 3)
     for (const cue of chosen) state.shown.set(cue.name, (state.shown.get(cue.name) ?? 0) + 1)
     if (chosen.length) state.last = { cues: chosen, at: this.now() }

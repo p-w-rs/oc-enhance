@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { capabilityIndex, contentWords, cueText, modelPrompt, parseModelCues, parseModelRef, recent, ruleCues, skillMatches, TopOfMind } from "./topofmind.js"
+import { capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, ruleCues, skillMatches, TopOfMind } from "./topofmind.js"
 
 const tools = {
   read: { description: "Read a file." }, shell: { description: "Run a command." }, skill: { description: "Load a skill." },
@@ -24,6 +24,13 @@ test("recent: latest real user message; tools used since then; reminders and wak
   assert.equal(r.user, "see docs/spec.docx please")
   assert.deepEqual([...r.used].sort(), ["skill", "skill:pixi"])
   assert.equal(r.calls, 2)
+  const notices = recent([
+    user("plot the frame times"),
+    user('<background-result kind="shell" id="sh_21fb39a190016qK30V9qm4avAj" state="completed" command="make">heatmap contour surface</background-result>'),
+    user('<shell id="sh_21fa2f66a001AQFe8Y0XVAg6PB" state="completed" command="ls">out</shell>'),
+    user("<conversation-checkpoint>\nThe summary names gnuplot, pixi and odin.\n</conversation-checkpoint>"),
+  ])
+  assert.equal(notices.user, "plot the frame times", "background results and checkpoint summaries are not the user's words")
 })
 
 test("rules fire for the moments they describe and not otherwise", () => {
@@ -62,6 +69,29 @@ test("skill matching: distinctive words of the full description pick the skill; 
   ])
   assert.deepEqual(skillMatches(meta, "Review everything for release quality and fill any gaps; any high quality suggestions?"), [], "everyday planning words are not evidence")
   assert.ok(contentWords("Isaac-Sim calibrations").has("isaac-sim") && contentWords("Isaac-Sim").has("isaac") && contentWords("calibrations").has("calibr"))
+})
+
+test("language families: a message naming one language gets no skill cues from another language's skills", () => {
+  const langs = capabilityIndex({}, [
+    { name: "odin", description: "The Odin language. Packages, compiler flags, foreign import of C libraries, procedures, defer." },
+    { name: "odin-performance", description: "Odin memory. Arena allocator, temp allocator, context allocator, tracking allocator for leaks, SIMD, profiling." },
+    { name: "jai", description: "The Jai language. Declarations, casts, arrays, procedures, defer, false friends, modernizing old code." },
+    { name: "jai-systems", description: "Jai memory. The context, push_allocator, temporary storage, arena allocator, memory debugger for leaks, profiling." },
+    { name: "gnuplot", description: "Figures. Heatmaps, contours, surfaces, frame time plots." },
+  ])
+  const pick = (text: string) => ruleCues(langs, recent([user(text)])).map(cue => cue.name)
+  const jaiMemory = pick("How do I push a custom arena allocator into the context in Jai and check for leaks with the memory debugger?")
+  assert.ok(jaiMemory.includes("skill:jai-systems"), jaiMemory.join())
+  assert.ok(!jaiMemory.some(name => name.startsWith("skill:odin")), `no Odin skills for a Jai question: ${jaiMemory.join()}`)
+  const odinMemory = pick("Use an arena allocator in Odin with the context allocator and a tracking allocator for leaks")
+  assert.ok(odinMemory.includes("skill:odin-performance"), odinMemory.join())
+  assert.ok(!odinMemory.some(name => name.startsWith("skill:jai")), `no Jai skills for an Odin question: ${odinMemory.join()}`)
+  const both = pick("Port this Odin arena allocator to a Jai context allocator with temporary storage")
+  assert.ok(both.some(name => name.startsWith("skill:jai")) && both.some(name => name.startsWith("skill:odin")), `naming both keeps both: ${both.join()}`)
+  assert.ok(pick("In my Jai game, plot the frame times as a heatmap with gnuplot").includes("skill:gnuplot"), "skills outside any family stay")
+  const allowed = familyFilter(langs, "Write it in Jai")
+  assert.deepEqual(["skill:jai", "skill:jai-systems", "skill:odin", "skill:odin-performance", "skill:gnuplot", "read"].map(allowed), [true, true, false, false, true, true])
+  assert.ok(familyFilter(langs, "Plot this CSV")("skill:odin"), "no family named: nothing is filtered")
 })
 
 test("cues: each at most twice per user message; model cues join from the next request; model failure falls back to rules", async () => {
