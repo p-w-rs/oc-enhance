@@ -2,7 +2,7 @@
 
 Small additions that make OpenCode agents more capable, without changing how OpenCode itself works. OpenCode's own
 tools are never replaced, blocked or slowed down; each feature can be turned off in **Settings → Enhance**.
-macOS and Linux; OpenCode 2.2.6+ and Pixi.
+macOS and Linux; the current OpenCode (2.4.2) and Pixi.
 
 | Feature | What it adds |
 |---|---|
@@ -17,7 +17,7 @@ Since 1.4.0, Pixi know-how is its own plugin, [oc-pixi](https://github.com/p-w-r
 
 ## Install
 
-Requires [OpenCode](https://opencode.ai) 2.2.6+ (CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
+Requires the current [OpenCode](https://opencode.ai) (2.4.2; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
 git clone https://github.com/p-w-rs/oc-enhance.git && cd oc-enhance
@@ -25,8 +25,7 @@ pixi run --locked install          # runs the tests, then installs a verified sn
 ```
 
 Restart OpenCode (or `/reload`). Everything is on by default; open **Settings → Enhance** to turn features off or to
-download meaning-based search. Installing over the earlier `open-enhance` replaces its config entry (its old options
-and its `open_enhance_*` permission rules are removed).
+download meaning-based search.
 
 ```sh
 pixi run --locked install-status   # what is installed, and whether its files are intact

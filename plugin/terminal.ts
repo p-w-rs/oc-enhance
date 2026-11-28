@@ -1,7 +1,7 @@
 /**
  * Shared Review-pane terminals for agents: list, read, type into and open the session's terminals.
  *
- * OpenCode 2.2.6 gives server plugins only `experimental.terminal.read`, and the Desktop adds server credentials outside
+ * OpenCode gives server plugins only `experimental.terminal.read`, and the Desktop adds server credentials outside
  * the page. So the Desktop GUI performs terminal operations with its own (already authenticated) client, relayed from
  * the server plugin: the server emits a request, exactly one window claims and runs it, and posts the result back.
  * Typing briefly takes over the terminal (only the controlling attachment's input is applied), sends the keys and

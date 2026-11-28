@@ -20,14 +20,13 @@ test("capability index: one line per tool and skill, without the skill tool itse
 })
 
 test("recent: latest real user message; tools used since then; reminders and wake-ups are not user messages", () => {
-  const r = recent([user("first"), call("read"), user("see docs/spec.docx please"), call("skill", { name: "pixi" }), { role: "user", content: [{ type: "text", text: "<reminder id=\"r1\">check</reminder>" }] }, user("<subagent sessionID=\"x\" state=\"completed\">report written</subagent>")])
+  const r = recent([user("first"), call("read"), user("see docs/spec.docx please"), call("skill", { name: "pixi" }), { role: "user", content: [{ type: "text", text: "<reminder id=\"r1\">check</reminder>" }] }, user("<background-result kind=\"subagent\" sessionID=\"ses_x\" state=\"completed\" description=\"write the report\">report written</background-result>")])
   assert.equal(r.user, "see docs/spec.docx please")
   assert.deepEqual([...r.used].sort(), ["skill", "skill:pixi"])
   assert.equal(r.calls, 2)
   const notices = recent([
     user("plot the frame times"),
     user('<background-result kind="shell" id="sh_21fb39a190016qK30V9qm4avAj" state="completed" command="make">heatmap contour surface</background-result>'),
-    user('<shell id="sh_21fa2f66a001AQFe8Y0XVAg6PB" state="completed" command="ls">out</shell>'),
     user("<conversation-checkpoint>\nThe summary names gnuplot, pixi and odin.\n</conversation-checkpoint>"),
   ])
   assert.equal(notices.user, "plot the frame times", "background results and checkpoint summaries are not the user's words")

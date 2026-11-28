@@ -26,7 +26,7 @@ for that action apply, and "Allow always" works as usual.
 
 ## How it works
 
-OpenCode 2.2.6 lets server plugins only read the focused terminal, and the Desktop
+OpenCode lets server plugins only read the focused terminal, and the Desktop
 authenticates to its server outside the page. So terminal operations run in the
 Desktop app: the agent's tool sends a request; one open Desktop window claims it
 (so it runs exactly once, even with several windows), performs it with its own
@@ -37,8 +37,8 @@ control of the terminal for a moment, sends the keys, and detaches; control
 returns to your tab, which keeps working as before. Everything typed is visible
 in the tab.
 
-Verified with the installed OpenCode Desktop 2.2.6 (isolated profile): user input,
-agent read, agent write in the same tab, user input again afterwards.
+Verified with OpenCode Desktop (isolated profile; last checked on 2.2.6, and the plugin's terminal API is
+unchanged in 2.4.2): user input, agent read, agent write in the same tab, user input again afterwards.
 
 ## Limits
 

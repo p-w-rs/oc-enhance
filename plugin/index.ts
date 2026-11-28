@@ -263,18 +263,21 @@ export function createPlugin(): Plugin.Plugin {
         registrations.push(await ctx.tool.hook("execute.after", async input => {
           notes.finished(input.sessionID, input.id)
           // A shell moved to the background keeps running during a pause: remember it so Pause and Resume can say so.
-          if (input.status === "completed" && /^(shell|bash)$/.test(input.tool)) {
-            const text = JSON.stringify((input as { result?: unknown }).result ?? "")
-            const shell = /moved to the background \(shell ID: (sh_[A-Za-z0-9]+)\)/.exec(text)?.[1]
+          if (input.status === "completed" && input.tool === "shell") {
+            const result: unknown = (input as { result?: unknown }).result
+            const output = record(result) ? result.output : undefined
+            const shell = record(output) && typeof output.shellID === "string" && output.exitCode == null ? output.shellID : undefined
             const command = record(input.input) && typeof input.input.command === "string" ? input.input.command : undefined
             if (shell && command) notes.backgrounded(input.sessionID, shell, describeCall(input.tool, input.input), command)
           }
         }))
         // Background shells that end are no longer "still running".
+        const shellEvents = new AbortController()
+        registrations.push({ dispose: () => shellEvents.abort() })
         void (async () => {
           try {
-            for await (const event of ctx.event.subscribe({ types: ["session.shell.ended"] } as never) as AsyncIterable<{ data?: { shell?: { id?: string } } }>) {
-              if (event.data?.shell?.id) notes.shellEnded(event.data.shell.id)
+            for await (const event of ctx.event.subscribe({ types: ["shell.exited", "shell.deleted"], signal: shellEvents.signal } as never) as AsyncIterable<{ data?: { id?: string } }>) {
+              if (typeof event.data?.id === "string") notes.shellEnded(event.data.id)
             }
           } catch {}
         })()

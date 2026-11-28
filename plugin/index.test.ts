@@ -1,5 +1,6 @@
 import { after, test } from "node:test"
 import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -33,8 +34,28 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
   const rebuild = () => { tools.clear(); for (const t of transforms) t({ add: (tool: Tool) => tools.set(tool.name, tool) }) }
   const rebuildSkills = () => { skills.length = 0; for (const t of skillTransforms) t({ add: (skill: any) => skills.push(skill) }) }
   const hook = async (name: string, callback: any) => { (hooks[name] ??= []).push(callback); return { dispose: async () => {} } }
+  // The server's event stream: tests push events with emit().
+  const listeners = new Set<(event: { type: string }) => void>()
+  const emit = (event: { type: string; data?: unknown }) => { for (const listener of [...listeners]) listener(event) }
   const ctx = {
     options: { dataDirectory: data },
+    event: {
+      subscribe: (options: { types?: string[]; signal?: AbortSignal } = {}) => ({
+        async *[Symbol.asyncIterator]() {
+          const queue: unknown[] = []
+          let wake: (() => void) | undefined
+          const listener = (event: { type: string }) => { if (!options.types || options.types.includes(event.type)) { queue.push(event); wake?.() } }
+          listeners.add(listener)
+          options.signal?.addEventListener("abort", () => wake?.(), { once: true })
+          try {
+            while (!options.signal?.aborted) {
+              if (queue.length) { yield queue.shift(); continue }
+              await new Promise<void>(resolve => { wake = resolve })
+            }
+          } finally { listeners.delete(listener) }
+        },
+      }),
+    },
     storage: {
       get: async (k: string) => structuredClone(store.get(k)), set: async (k: string, v: unknown) => { store.set(k, structuredClone(v)) }, remove: async (k: string) => { store.delete(k) },
       scan: async ({ prefix }: { prefix: string }) => ({ entries: [...store].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })) }),
@@ -77,7 +98,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
   const request = async (sessionID = "s") => { const input = { sessionID, system: [] as { text: string }[], messages: [] as { content: { text: string }[] }[], tools: Object.fromEntries([...tools.keys()].map(k => [k, {}])) }; await run("session.context", input); return input }
   const context = async (sessionID = "s") => (await request(sessionID)).system.map(part => part.text).join("\n---\n")
   const tail = async (sessionID = "s") => (await request(sessionID)).messages.map(message => message.content.map(part => part.text).join("")).join("\n")
-  return { data, project, tools, skills, asked, prompts, synthetic, generated, interrupted, commands, call, run, context, tail, cleanup, rpc: () => rpc }
+  return { data, project, tools, skills, asked, prompts, synthetic, generated, interrupted, commands, call, run, context, tail, cleanup, emit, rpc: () => rpc }
 }
 
 test("identity and options", () => {
@@ -163,6 +184,34 @@ test("pause stops the session tree and holds it; resume continues; a new message
   await h.run("session.prompt", { sessionID: "s", prompt: { text: "ok carry on" } })
   assert.equal((await h.rpc().session({ sessionID: "s" })).paused, false, "a new message resumes")
   await h.cleanup()
+})
+
+test("background shells: Pause stops the ones still running; a shell that exited is forgotten", async () => {
+  const h = await host()
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true } catch { return false } }
+  const marker = `oce-bg-${process.pid}-${Date.now()}`
+  const running = `sleep 300; echo ${marker}`
+  const exited = `sleep 303; echo ${marker}-exited`
+  const first = spawn("/bin/sh", ["-c", running], { stdio: "ignore" })
+  const second = spawn("/bin/sh", ["-c", exited], { stdio: "ignore" })
+  try {
+    // Tool results as OpenCode 2.4.2 reports a command moved to the background, and one that finished.
+    const background = (id: string) => ({ output: { shellID: id, exitCode: null, outputPath: `/tmp/opencode/shell/${id}.out`, pid: 4321, wallTimeSeconds: 0.003, output: `Command moved to the background (shell ID: ${id}).` }, content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).` }] })
+    await h.run("tool.execute.after", { sessionID: "sub", id: "b1", tool: "shell", input: { command: running }, status: "completed", result: background("sh_21fb39a190016qK30V9qm4av01") })
+    await h.run("tool.execute.after", { sessionID: "sub", id: "b2", tool: "shell", input: { command: exited }, status: "completed", result: background("sh_21fb39a190016qK30V9qm4av02") })
+    await h.run("tool.execute.after", { sessionID: "sub", id: "b3", tool: "shell", input: { command: "echo done" }, status: "completed", result: { output: { exitCode: 0, wallTimeSeconds: 0.01, output: "done\n" }, content: [{ type: "text", text: "done\n" }] } })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    h.emit({ type: "shell.exited", data: { id: "sh_21fb39a190016qK30V9qm4av02", exit: 0, status: "exited" } })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    const view = await h.rpc().pause({ sessionID: "s" })
+    assert.deepEqual(view.background, [`shell: ${running}`])
+    await new Promise(resolve => setTimeout(resolve, 300))
+    assert.equal(alive(first.pid!), false, "the running background shell was stopped")
+    assert.equal(alive(second.pid!), true, "a shell reported as exited is no longer tracked, so its command is left alone")
+  } finally {
+    first.kill("SIGKILL"); second.kill("SIGKILL")
+    await h.cleanup()
+  }
 })
 
 test("handoff: export to .opencode/handoffs, list, import in another session", async () => {

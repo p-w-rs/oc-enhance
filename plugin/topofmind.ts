@@ -48,7 +48,7 @@ export function recent(messages: unknown): Recent {
     const message = list[index]!
     // Our own cues and nudges come as system messages; plugin reminders and wake-ups are user-role text too.
     // Host notices (background results, a compaction's checkpoint summary) are user-role too, but not the user's words.
-    if (message.role === "user" && textOf(message.content).trim() && !/^\s*<(reminder|shell|subagent|system-reminder|background-result|conversation-checkpoint)\b/.test(textOf(message.content))) { lastUser = index; break }
+    if (message.role === "user" && textOf(message.content).trim() && !/^\s*<(reminder|background-result|conversation-checkpoint)\b/.test(textOf(message.content))) { lastUser = index; break }
   }
   const used = new Set<string>()
   let calls = 0
@@ -236,7 +236,7 @@ export function parseModelCues(text: string, index: readonly Capability[]): Cue[
   try { value = JSON.parse(text.slice(start, end + 1)) } catch { return [] }
   const names = new Set(index.map(item => item.name))
   // Basic tools, and ones with their own reminders (notes), are never cues.
-  const basic = new Set(["read", "edit", "write", "shell", "bash", "grep", "glob", "webfetch", "websearch", "question", "save_task_notes", "todowrite"])
+  const basic = new Set(["read", "edit", "write", "shell", "grep", "glob", "webfetch", "websearch", "question", "save_task_notes", "todowrite"])
   return (Array.isArray(value.cues) ? value.cues : []).flatMap(item => {
     const cue = item as { name?: unknown; why?: unknown }
     let name = typeof cue.name === "string" ? cue.name.trim() : ""

@@ -132,23 +132,6 @@ async function prune(state) {
   return removed
 }
 
-/** Drops agent permission rules for the old open-enhance tools (open_enhance_*); empty containers go too. */
-export function removeLegacyPermissions(source, format = { formattingOptions: { insertSpaces: true, tabSize: 2 } }) {
-  const config = parse(source, [], { allowTrailingComma: true })
-  let updated = source
-  for (const [agent, settings] of Object.entries(config?.agents ?? {})) {
-    const rules = settings?.permissions
-    if (!Array.isArray(rules) || !rules.some(rule => typeof rule?.action === "string" && rule.action.startsWith("open_enhance_"))) continue
-    const kept = rules.filter(rule => !(typeof rule?.action === "string" && rule.action.startsWith("open_enhance_")))
-    if (kept.length) updated = applyEdits(updated, modify(updated, ["agents", agent, "permissions"], kept, format))
-    else if (Object.keys(settings).length > 1) updated = applyEdits(updated, modify(updated, ["agents", agent, "permissions"], undefined, format))
-    else updated = applyEdits(updated, modify(updated, ["agents", agent], undefined, format))
-  }
-  const after = parse(updated, [], { allowTrailingComma: true })
-  if (updated !== source && after?.agents && typeof after.agents === "object" && !Object.keys(after.agents).length) updated = applyEdits(updated, modify(updated, ["agents"], undefined, format))
-  return updated
-}
-
 /** Points the config's entry for this plugin at `target` (or removes it). Keeps options, comments and other plugins. */
 async function updateConfig(target) {
   const directory = configDir()
@@ -167,22 +150,18 @@ async function updateConfig(target) {
   const plugins = config.plugins ?? []
   if (!Array.isArray(plugins)) throw new Error(`Expected a V2 plugins array in ${path}; refusing to rewrite it.`)
   const entryPath = entry => typeof entry === "string" ? entry : entry?.package
-  // Earlier versions were called open-enhance (data in .../open-enhance/releases); they are replaced, not kept beside.
-  const legacy = p => /[\\/]open-enhance[\\/]releases[\\/]/.test(p) || /[\\/]open-enhance[\\/]?$/.test(p)
   const owned = plugins.flatMap((entry, index) => {
     const p = entryPath(entry)
-    return typeof p === "string" && (p === root || p.startsWith(`${releasesDir()}/`) || legacy(p)) ? [index] : []
+    return typeof p === "string" && (p === root || p.startsWith(`${releasesDir()}/`)) ? [index] : []
   })
-  const done = (target === undefined ? owned.length === 0 : owned.length === 1 && entryPath(plugins[owned[0]]) === target) && removeLegacyPermissions(source) === source
+  const done = target === undefined ? owned.length === 0 : owned.length === 1 && entryPath(plugins[owned[0]]) === target
   if (!done) {
     const format = { formattingOptions: { insertSpaces: true, tabSize: 2 } }
     let updated = source
-    if (target === undefined && !owned.length) { /* only legacy permission rules to remove */ }
-    else if (!Array.isArray(config.plugins)) updated = applyEdits(updated, modify(updated, ["plugins"], [target], format))
+    if (!Array.isArray(config.plugins)) updated = applyEdits(updated, modify(updated, ["plugins"], [target], format))
     else if (owned.length === 1 && target !== undefined) {
       const first = owned[0]
-      // A legacy entry's options (checkpoints, evidence, pixiExecutable, ...) do not apply to oc-enhance.
-      updated = applyEdits(updated, modify(updated, ["plugins", first], legacy(entryPath(plugins[first])) ? target : typeof plugins[first] === "string" ? target : { ...plugins[first], package: target }, format))
+      updated = applyEdits(updated, modify(updated, typeof plugins[first] === "string" ? ["plugins", first] : ["plugins", first, "package"], target, format))
     } else if (!owned.length) updated = applyEdits(updated, modify(updated, ["plugins", plugins.length], target, format))
     else {
       // jsonc-parser 3.3.1 corrupts single-line arrays when removing an object element, so removals rewrite the
@@ -190,11 +169,10 @@ async function updateConfig(target) {
       const next = plugins.flatMap((entry, index) => {
         if (!owned.includes(index)) return [entry]
         if (target === undefined || index !== owned[0]) return []
-        return [typeof entry === "string" || legacy(entryPath(entry)) ? target : { ...entry, package: target }]
+        return [typeof entry === "string" ? target : { ...entry, package: target }]
       })
       updated = applyEdits(updated, modify(updated, ["plugins"], next, format))
     }
-    updated = removeLegacyPermissions(updated, format)
     const check = []
     const reparsed = parse(updated, check, { allowTrailingComma: true })
     if (check.length || JSON.stringify((reparsed.plugins ?? []).map(entryPath)) !== JSON.stringify(

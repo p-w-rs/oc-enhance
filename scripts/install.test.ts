@@ -22,30 +22,6 @@ const install = (...args: string[]) => {
 const entries = async () => (parse(await readFile(configPath, "utf8")) as { plugins: unknown[] }).plugins
 const state = async () => JSON.parse(await readFile(join(releases, "installation.json"), "utf8"))
 
-test("replaces an old open-enhance entry and its permission rule, keeps everything else", { timeout: 300_000 }, async () => {
-  const dir = join(home, "legacy")
-  const legacyEnv = { ...env, XDG_CONFIG_HOME: join(dir, "config"), XDG_DATA_HOME: join(dir, "data") }
-  const legacyConfig = join(dir, "config", "opencode", "opencode.jsonc")
-  await mkdir(join(dir, "config", "opencode"), { recursive: true })
-  await writeFile(legacyConfig, `{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [
-    "/x/other",
-    { "package": "/home/u/.local/share/open-enhance/releases/0.2.0-abc", "options": { "checkpoints": true, "evidence": true, "pixiExecutable": "/opt/pixi" } }
-  ],
-  "agents": { "explore": { "permissions": [{ "action": "open_enhance_checkpoint", "resource": "*", "effect": "allow" }] }, "build": { "model": "m", "permissions": [{ "action": "read", "resource": "*", "effect": "allow" }, { "action": "open_enhance_search", "resource": "*", "effect": "allow" }] } }
-}
-`)
-  const result = spawnSync(process.execPath, [join(root, "scripts", "install.mjs")], { cwd: root, env: legacyEnv, encoding: "utf8" })
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`)
-  const config = parse(await readFile(legacyConfig, "utf8")) as { plugins: unknown[]; agents: Record<string, { permissions?: unknown[]; model?: string }> }
-  assert.equal(config.plugins.length, 2)
-  assert.equal(config.plugins[0], "/x/other")
-  assert.match(String(config.plugins[1]), /oc-enhance\/releases\/1\./, "the old entry was replaced by a plain snapshot path (old options dropped)")
-  assert.equal(config.agents.explore, undefined, "an agent that only had the old rule is gone")
-  assert.deepEqual(config.agents.build, { model: "m", permissions: [{ action: "read", resource: "*", effect: "allow" }] })
-})
-
 test("install, keep options and comments, detect tampering, roll back, uninstall", { timeout: 300_000 }, async () => {
   await mkdir(join(home, "config", "opencode"), { recursive: true })
   await writeFile(configPath, `{
