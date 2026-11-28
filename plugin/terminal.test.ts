@@ -9,9 +9,8 @@ import type { Plugin } from "@opencode/plugin"
 import { ClientBackend, encodeInput, NO_DESKTOP, perform, RelayBackend, settle, tail, type PtyApi } from "./terminal.js"
 import { installTerminals } from "./terminal-tools.js"
 
-const binary = fileURLToPath(new URL(`../.local/host/node_modules/@opencode/cli-${process.platform}-${process.arch}/bin/opencode`, import.meta.url))
 const PASSWORD = "terminal-test-password"
-let home: string, server: ChildProcess, url: string, sessionID: string
+let binary: string, home: string, server: ChildProcess, url: string, sessionID: string
 const auth = { authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}` }
 const api = async (method: string, route: string, body?: unknown) => {
   const response = await fetch(url + route, { method, headers: { ...auth, "content-type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) })
@@ -19,9 +18,11 @@ const api = async (method: string, route: string, body?: unknown) => {
 }
 
 before(async () => {
-  // The real OpenCode server (pinned), installed into .local/host on first use.
-  const result = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../scripts/smoke-host.mjs", import.meta.url)), "--install-cli"], { stdio: "inherit" })
-  if (result.status !== 0) throw new Error("Could not install the OpenCode CLI for the terminal tests")
+  // The real OpenCode server, the version pinned in scripts/smoke-host.mjs (installed on first use).
+  const result = spawnSync(process.execPath, ["--import", "tsx", fileURLToPath(new URL("../scripts/smoke-host.mjs", import.meta.url)), "--install-cli"], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] })
+  const cli = /^OPENCODE_CLI=(.+)$/m.exec(result.stdout ?? "")?.[1]
+  if (result.status !== 0 || !cli) throw new Error("Could not install the OpenCode CLI for the terminal tests")
+  binary = cli
   home = await mkdtemp(path.join(tmpdir(), "oe-term-"))
   await mkdir(path.join(home, "ws"))
   const port = 41000 + Math.floor(Math.random() * 15000)
