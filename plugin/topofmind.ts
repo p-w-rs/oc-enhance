@@ -124,7 +124,7 @@ const RULES: readonly Rule[] = [
   // Handing the agent's work to someone: "write a handoff", "so a colleague can continue". Not handing off a model or
   // data, and not "pick it up later" (task notes cover that).
   { name: "task_handoff", when: has(/\b((write|make|create|export|prepare|leave|do) (a |an |the )?([\w-]+ )?(handoff|hand-off|handover)\b|hand (this|it|the work|the task|this work|this task) (off|over) to|so (that )?(a |my |the )?(colleague|coworker|co-worker|teammate|someone else|another (person|developer|agent)) can (continue|pick (it|this) up|take over))/i), why: "write the task notes to a handoff file in the project that someone else can continue from" },
-  { name: "skill:pixi", when: has(/\b(pip install|virtualenv|venv|conda (create|install)|uv (add|pip|run)|requirements\.txt|set up (a|the) (python )?(environment|env|toolchain))\b/i), why: "environments for scripts and projects in any language" },
+  { name: "skill:pixi", when: has(/\b(pip install|virtualenv|venv|conda (create|install)|uv (add|pip|run)|requirements\.txt|set ?up (a|an|the|my|our) (new )?(python |conda |cuda |gpu )?(environment|env|toolchain))\b/i), why: "environments for scripts and projects in any language" },
 ]
 
 // Words that say nothing about which skill fits ("write", "file", "help", "code"): never count toward a match.
@@ -285,7 +285,7 @@ export function skillMatches(index: readonly Capability[], message: string, opti
       // Strong: a focused technical request, most of whose distinctive words are this skill's (in real conversations,
       // matches covering less of the message were mostly wrong).
       const coverage = top.words.length / Math.max(1, size)
-      const strong = !long && top.words.length >= 4 && coverage >= 0.3 && top.score >= 12
+      const strong = !long && top.words.length >= 4 && coverage >= 0.3 && top.score >= 10
       picked.push({ ...top, strong })
       // A second skill: almost as strong, with distinctive words of its own.
       const own = next ? next.words.filter(word => !top.words.includes(word)) : []
