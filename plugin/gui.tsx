@@ -55,9 +55,22 @@ function SettingsView(props: { ctx: Context; client: () => Client }) {
         current: state()?.settings.topOfMindModel ?? "",
         options: [{ title: "None (rules only)", value: "", description: "Cues from simple rules; no extra model requests" }, ...models.map(model => ({ title: model.name, value: model.id, description: model.id, group: model.provider }))],
       })
-      if (choice !== undefined) await act(() => api().update({ topOfMindModel: choice }), choice ? `Top of mind uses ${choice}` : "Top of mind uses rules only")
+      if (choice === undefined) return
+      await act(() => api().update({ topOfMindModel: choice }))
+      if (!choice) { ctx.toast.show({ title: "Top of mind uses rules only", variant: "success" }); return }
+      // Check the model right away: a model that is gone or out of quota would otherwise fail silently.
+      const next = await api().testModel({}) as unknown as StateView
+      setState(next)
+      const health = next.topOfMindModel
+      ctx.toast.show(health?.ok ? { title: `Top of mind uses ${choice}`, variant: "success" } : { title: `${choice} did not answer`, description: health?.error ?? "no answer", variant: "error" })
     } catch (cause) { ctx.toast.show({ title: "Enhance", description: message(cause), variant: "error" }) }
   }
+  const testModel = () => void act(async () => {
+    const next = await api().testModel({}) as unknown as StateView
+    const health = next.topOfMindModel
+    ctx.toast.show(health?.ok ? { title: "The model answered", variant: "success" } : { title: "The model did not answer", description: health?.error ?? "no answer", variant: "error" })
+    return next
+  })
   const toggle = (key: "notes" | "reminders" | "topOfMind" | "documents" | "search" | "terminals") => (value: boolean) => void act(() => api().update({ [key]: value }))
   onMount(() => {
     void refresh()
@@ -80,9 +93,15 @@ function SettingsView(props: { ctx: Context; client: () => Client }) {
         {feature("notes", "Task notes, Pause and Resume", "Agents keep short notes (goal, progress, next step) that they see on every turn and are reminded to keep current. Pause above the message box stops the agent, its subagents and the background commands it started, saves a notes checkpoint, and keeps everything stopped until you resume; the agent then continues from its notes. Notes can be handed to a colleague as a file in the project (.opencode/handoffs).")}
         {feature("reminders", "Reminders", "Adds reminder: agents set timers for themselves (\"in 40 min, check the training run\") and are woken with their message when it is due, even after a restart. A paused session gets its reminders when you resume. A pill above the message box shows when the agent will wake up; click it to see or cancel reminders.")}
         {feature("topOfMind", "Top of mind", "In long chats agents forget what they can do. Before each step they get at most three short cues for the capabilities that moment calls for (a tool for Office files, reminders, the reference library, a matching skill …), chosen from the session's own tools and skills by simple rules and, optionally, by a fast model. Cues go at the end of the context, so prompt caching keeps working.", () => (
-          <div style={{ display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}>
-            <span style={muted}>Fast model (all sessions): {current().settings.topOfMindModel || "none, rules only"}</span>
-            <ctx.ui.Button size="small" variant="ghost" onClick={() => void pickModel()}>Choose…</ctx.ui.Button>
+          <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
+            <div style={{ display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}>
+              <span style={muted}>Fast model (all sessions): {current().settings.topOfMindModel || "none, rules only"}</span>
+              <ctx.ui.Button size="small" variant="ghost" onClick={() => void pickModel()}>Choose…</ctx.ui.Button>
+              <Show when={current().settings.topOfMindModel}><ctx.ui.Button size="small" variant="ghost" onClick={testModel}>Test</ctx.ui.Button></Show>
+            </div>
+            <Show when={current().settings.topOfMindModel && current().topOfMindModel?.ok === false}>
+              <span style={{ color: "#e03131" }}>Not working, so only the rules choose cues: {current().topOfMindModel!.error}. Choose another model, or None.</span>
+            </Show>
           </div>
         ))}
         {feature("documents", "Read Word, Excel, PowerPoint and PDF", "Adds read_document: agents read .docx, .xlsx, .pptx and .pdf files as text, by page, slide or sheet. Scanned pages without text are not supported (no OCR).")}

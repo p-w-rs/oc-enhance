@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { reminderText, Reminders, type Reminder } from "./reminders.js"
+import { inboxID, localTime, reminderText, Reminders, type Reminder } from "./reminders.js"
 
 const storage = () => {
   const map = new Map<string, unknown>()
@@ -15,11 +15,11 @@ const storage = () => {
 
 function setup(options: { paused?: Set<string>; fail?: Set<string>; gone?: Set<string> } = {}) {
   let now = Date.parse("2026-11-11T10:00:00Z")
-  const delivered: { reminder: Reminder; text: string }[] = []
+  const delivered: { reminder: Reminder; text: string; inboxID: string }[] = []
   const store = storage()
   const host = {
     pausedBy: async (id: string) => options.paused?.has(id) ? id : undefined,
-    deliver: async (reminder: Reminder, text: string) => { if (options.fail?.has(reminder.sessionID)) throw new Error("busy"); delivered.push({ reminder, text }) },
+    deliver: async (reminder: Reminder, text: string, inboxID: string) => { if (options.fail?.has(reminder.sessionID)) throw new Error("busy"); delivered.push({ reminder, text, inboxID }) },
     exists: async (id: string) => !options.gone?.has(id),
   }
   const reminders = new Reminders(store, host, () => now)
@@ -56,7 +56,9 @@ test("due reminders are delivered once; paused sessions wait; failures retry; de
   await reminders.tick()
   await reminders.tick()
   assert.deepEqual(delivered.map(d => d.reminder.sessionID), ["s"], "delivered once, not to the paused session")
-  assert.match(delivered[0]!.text, /<reminder id="r[^"]+" set="2026-11-11 10:00 UTC">\ncheck the build\n<\/reminder>/)
+  assert.match(delivered[0]!.text, /<reminder id="r[^"]+" set="[^"]+" now="[^"]+">\ncheck the build\n<\/reminder>/)
+  assert.equal(delivered[0]!.inboxID, inboxID(delivered[0]!.reminder), "each firing has its own inbox id")
+  assert.match(delivered[0]!.inboxID, /^msg_oce_r\w+_\w+$/)
   assert.deepEqual((await reminders.list()).map(r => r.sessionID).sort(), ["busy", "p"], "failed delivery is kept for a retry; deleted session dropped")
   const due = await reminders.takeDue("p")
   assert.deepEqual(due.map(r => r.message), ["paused one"], "Resume takes the reminders that came due while paused")
@@ -76,8 +78,28 @@ test("repeating reminders move to their next time; survive a new instance (resta
   assert.equal((await restarted.list("s")).length, 1)
 })
 
-test("late reminders say so", () => {
+test("a repeating reminder skips its turn while its last wake-up has not reached the agent", async () => {
+  const { reminders, delivered, advance } = setup()
+  await reminders.set("busy-session", { minutes: 5, every: 5, message: "poll the queue" })
+  advance(6)
+  await reminders.tick()
+  assert.equal(delivered.length, 1)
+  advance(5)
+  await reminders.tick()
+  assert.equal(delivered.length, 1, "still waiting in the inbox (the agent is busy): no second copy")
+  reminders.settled(delivered[0]!.inboxID)
+  advance(5)
+  await reminders.tick()
+  assert.equal(delivered.length, 2, "after the first one reached the agent, the next firing goes out")
+  assert.notEqual(delivered[1]!.inboxID, delivered[0]!.inboxID)
+  await reminders.cancel("busy-session", delivered[0]!.reminder.id)
+})
+
+test("late reminders say so; times are local with their offset", () => {
   const reminder = { id: "r1", sessionID: "s", message: "m", due: 0, created: 0 }
   assert.match(reminderText(reminder, 3 * 3600_000), /due 3\.0 h ago; OpenCode was not running or the session was paused/)
   assert.doesNotMatch(reminderText(reminder, 30_000), /due/)
+  assert.equal(localTime(Date.parse("2026-11-30T17:19:00Z"), -420), "2026-11-30 10:19 -07:00")
+  assert.equal(localTime(Date.parse("2026-11-30T17:19:00Z"), 330), "2026-11-30 22:49 +05:30")
+  assert.match(reminderText(reminder, 30_000, 0), /set="1970-01-01 00:00 \+00:00" now="1970-01-01 00:00 \+00:00"/)
 })

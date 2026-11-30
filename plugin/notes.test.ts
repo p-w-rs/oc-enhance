@@ -65,8 +65,8 @@ test("handoff files round-trip and are readable Markdown", () => {
 test("notes nudge: none for short tasks, once a task grows without notes, when notes go stale, after compaction", () => {
   assert.equal(notesNudge(false, 3, 3), undefined)
   assert.match(notesNudge(false, 4, 4)!, /4 tool calls .* without saving task notes/)
-  assert.equal(notesNudge(true, 30, 4), undefined)
-  assert.match(notesNudge(true, 30, 8)!, /8 tool calls old/)
+  assert.equal(notesNudge(true, 30, 11), undefined)
+  assert.match(notesNudge(true, 30, 12)!, /12 tool calls old.*same step as your next tool call/)
   assert.match(notesNudge(true, 30, 1, true)!, /just compacted/)
   assert.equal(describeCall("write", { path: "src/a.ts", content: "x" }), "write: src/a.ts")
   assert.equal(describeCall("read", {}), "read")

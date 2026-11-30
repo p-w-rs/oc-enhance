@@ -158,12 +158,44 @@ test("search_project: finds documents and code, hides files the agent may not re
   await h.cleanup()
 })
 
-test("task notes: saved, shown every turn; the first request is kept automatically", async () => {
+test("task notes: saved, shown every turn at the end of the context; the first request is kept automatically", async () => {
   const h = await host()
   await h.run("session.prompt", { sessionID: "s", prompt: { text: "Port the importer to Rust" } })
-  assert.match(await h.context(), /The user's original request: Port the importer to Rust/)
+  assert.match(await h.tail(), /The user's original request: Port the importer to Rust/)
   await h.call("save_task_notes", { goal: "Port the importer to Rust", progress: "Parser done", next: "Write tests", files: ["src/import.rs"] })
-  assert.match(await h.context(), /Goal: Port the importer to Rust\nDone so far: Parser done\nNext: Write tests\nFiles: src\/import.rs/)
+  assert.match(await h.tail(), /Goal: Port the importer to Rust\nDone so far: Parser done\nNext: Write tests\nFiles: src\/import.rs/)
+  assert.doesNotMatch(await h.context(), /Port the importer/, "notes change, so they stay out of the cached system prompt")
+  await h.cleanup()
+})
+
+test("the tail message pins the provider cache to the last stored message (not for Gemini)", async () => {
+  const h = await host()
+  await h.call("save_task_notes", { goal: "Keep the cache warm" }, "c")
+  const conversation = () => [
+    { role: "user", content: [{ type: "text", text: "Read the file" }] },
+    { role: "assistant", content: [{ type: "tool-call", id: "t1", name: "read", input: { path: "a" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "t1", name: "read", result: "contents" }] },
+  ]
+  const input = { sessionID: "c", model: { providerID: "anthropic", id: "claude-sonnet-5-5" }, system: [] as any[], messages: conversation() as any[], tools: { save_task_notes: {}, read: {} } }
+  await h.run("session.context", input)
+  assert.equal(input.messages.length, 4)
+  assert.equal(input.messages.at(-1).role, "system")
+  assert.match(input.messages.at(-1).content[0].text, /Goal: Keep the cache warm/)
+  assert.deepEqual(input.messages[2].content[0].cache, { type: "ephemeral" }, "breakpoint on the last stored message")
+  assert.equal(input.messages[0].content[0].cache, undefined)
+  const gemini = { ...input, model: { providerID: "openrouter", id: "google/gemini-3-pro" }, messages: conversation() as any[] }
+  await h.run("session.context", gemini)
+  assert.equal(gemini.messages[2].content[0].cache, undefined, "Gemini writes a cache entry per breakpoint: no pin")
+  await h.cleanup()
+})
+
+test("a prompt from an OpenCode automation does not resume a paused session", async () => {
+  const h = await host()
+  await h.rpc().pause({ sessionID: "s" })
+  await h.run("session.prompt", { sessionID: "s", messageID: "msg_aut_1_2", prompt: { text: "scheduled check" }, metadata: { automation: { id: "aut_1", run: 2 } }, delivery: "steer" })
+  assert.equal((await h.rpc().session({ sessionID: "s" })).paused, true)
+  await h.run("session.prompt", { sessionID: "s", messageID: "msg_1", prompt: { text: "carry on" }, delivery: "steer" })
+  assert.equal((await h.rpc().session({ sessionID: "s" })).paused, false)
   await h.cleanup()
 })
 
@@ -233,7 +265,7 @@ test("handoff: export to .opencode/handoffs, list, import in another session", a
   assert.match(await h.call("task_handoff", { action: "list" }), /fix-flaky-upload-test\.md/)
   const imported = await h.call("task_handoff", { action: "import", path: "fix-flaky-upload-test" }, "other")
   assert.match(imported, /Goal: Fix flaky upload test/)
-  assert.match(await h.context("other"), /Next: Add retry/)
+  assert.match(await h.tail("other"), /Next: Add retry/)
   await h.cleanup()
 })
 
@@ -268,7 +300,8 @@ test("notes nudge goes at the end of the context, after 4 calls without notes an
   assert.match(await h.tail("n"), /4 tool calls in this task without saving task notes/)
   assert.doesNotMatch(await h.context("n"), /without saving/, "not in the cached system prefix")
   await h.call("save_task_notes", { goal: "g", progress: "p", next: "n" }, "n")
-  assert.equal(await h.tail("n"), "")
+  assert.match(await h.tail("n"), /^Current task notes/)
+  assert.doesNotMatch(await h.tail("n"), /without saving|tool calls old/)
   await h.run("session.compaction", { sessionID: "n" })
   assert.match(await h.tail("n"), /just compacted/)
   await h.cleanup()
@@ -291,7 +324,7 @@ test("top of mind: a cue in the context tail for the moment; off in settings rem
   const h = await host()
   const input = { sessionID: "tm", system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "It takes about 30 minutes, check back on it later" }] }] as any[], tools: { reminder: { description: "Timers." }, read: { description: "Read." } } }
   await h.run("session.context", input)
-  assert.match(JSON.stringify(input.messages.at(-1)), /Top of mind for this step[^"]*\\n- reminder: set a timer/)
+  assert.match(JSON.stringify(input.messages.at(-1)), /Top of mind \(oc-enhance; hints for this step[^"]*\\n- reminder: set a timer/)
   await h.rpc().update({ topOfMind: false, topOfMindModel: "opencode-go/fast" })
   const again = { ...input, messages: [input.messages[0]] }
   await h.run("session.context", again)

@@ -67,7 +67,7 @@ export function notesText(entry: SessionNotes): string | undefined {
   ].filter(Boolean).join("\n")
 }
 
-export const NOTES_GUIDE = "Task notes (oc-enhance): for any task that takes more than a few steps, call save_task_notes when you start, after each milestone, at least every ~8 tool calls, and before you end a turn with work still pending (goal, done so far, next step, key decisions, important files). Write them so someone could continue from them alone. They are shown to you every turn, survive pauses, restarts and context compaction, and can be handed over with task_handoff. Skip them for quick one-step requests. Never put secrets in notes."
+export const NOTES_GUIDE = "Task notes (oc-enhance): for any task that takes more than a few steps, call save_task_notes when you start, after each milestone, at least every ~12 tool calls, and before you end a turn with work still pending (goal, done so far, next step, key decisions, important files). Save them in the same step as your next tool call rather than as a step of its own. Write them so someone could continue from them alone. They are shown to you on every request, survive pauses, restarts and context compaction, and can be handed over with task_handoff. Skip them for quick one-step requests. Never put secrets in notes."
 
 // ---- Handoff files (Markdown, readable by people and by agents) ----
 
@@ -298,9 +298,10 @@ export function resumePrompt(paused: SessionNotes["paused"], reminders: readonly
 
 /** The request for a notes checkpoint when the user pauses (answered by the session's own model, with its context). */
 export const CHECKPOINT_MARK = "[oc-enhance pause checkpoint]"
-export function checkpointPrompt(paused: SessionNotes["paused"]): string {
+export function checkpointPrompt(paused: SessionNotes["paused"], current?: string): string {
   return [
     `${CHECKPOINT_MARK} The user just paused this session. Before it stops, write your task notes as a checkpoint so that you, or a colleague, can resume exactly where you left off.`,
+    current ? `Your notes so far (keep what is still true, update the rest):\n${current}` : "",
     paused?.interrupted.length ? `The pause interrupted: ${paused.interrupted.join("; ")}. These may be incomplete.` : "",
     paused?.background?.length ? `The pause stopped these background commands: ${paused.background.join("; ")}.` : "",
     'Reply with only a JSON object: {"goal": "...", "progress": "...", "next": "...", "decisions": ["..."], "files": ["..."]}.',
@@ -322,6 +323,6 @@ export function parseCheckpoint(text: string): Notes {
 export function notesNudge(hasNotes: boolean, total: number, sinceNotes: number, compacted = false): string | undefined {
   if (compacted && total >= 1) return "The conversation was just compacted, so older details are now only in the summary. Update your task notes with save_task_notes now (goal, done so far, next step), so nothing important is lost."
   if (!hasNotes && total >= 4) return `You have made ${total} tool calls in this task without saving task notes. Call save_task_notes now (goal, done so far, next step), so the work survives a pause, a restart or a handoff.`
-  if (hasNotes && sinceNotes >= 8) return `Your task notes are ${sinceNotes} tool calls old. Update them with save_task_notes (done so far, next step) now.`
+  if (hasNotes && sinceNotes >= 12) return `Your task notes are ${sinceNotes} tool calls old. Update them with save_task_notes (done so far, next step), in the same step as your next tool call.`
   return undefined
 }

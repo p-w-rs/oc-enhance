@@ -8,10 +8,11 @@ import { documentKind, extractDocument, readBounded, render } from "./documents.
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
 import { capabilityIndex, cueText, parseModelRef, recent as recentOf, TopOfMind } from "./topofmind.js"
-import { dueText, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
+import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex } from "./search.js"
 import { dataDirectory, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
+import { appendTail } from "./tail.js"
 import { installTerminals } from "./terminal-tools.js"
 import { ToolEnv } from "./toolenv.js"
 
@@ -38,7 +39,7 @@ export function parseOptions(raw: unknown): EnhanceOptions {
 /** The plugin's own command-line tools (bsdtar, to unpack the search engine), described in tools/. */
 export const TOOLS_MANIFEST = fileURLToPath(new URL("../tools/", import.meta.url))
 
-const REMINDER_GUIDE = "Reminders (oc-enhance): when you say you will check on something later (a long job, a deployment, a download, a follow-up), set a reminder with the reminder tool and end your turn; you are woken with your message when it is due, even after a restart. Don't wait with sleep loops in the shell, and don't promise to check later without setting one."
+const REMINDER_GUIDE = "Reminders (oc-enhance): when you say you will check on something later (a long job, a deployment, a download, a follow-up), set a reminder with the reminder tool and end your turn; you are woken with your message when it is due, even after a restart. Don't wait with sleep loops in the shell, and don't promise to check later without setting one. Use OpenCode's automation tools instead only when the user asks for a scheduled job: a cron schedule, a command or code that runs on a timer, or a prompt to another session."
 const warn = (message: string, error?: unknown) => console.warn(`[${PLUGIN_ID}] ${message}${error ? `: ${error instanceof Error ? error.message : String(error)}` : ""}`)
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const blocked = (error: unknown) => record(error) && (error.name === "Permission.BlockedError" || (record(error.error) && error.error._tag === "Permission.BlockedError"))
@@ -66,8 +67,10 @@ export function createPlugin(): Plugin.Plugin {
         })
         const reminders = new Reminders(ctx.storage as unknown as ReminderStorage, {
           pausedBy: id => notes.pausedBy(id),
-          deliver: async (reminder, body) => {
-            await ctx.session.synthetic({ sessionID: reminder.sessionID as never, text: body, description: `Reminder: ${reminder.message.slice(0, 80)}`, metadata: { source: PLUGIN_ID, reminderID: reminder.id }, delivery: "queue", resume: true } as never)
+          // Steer: at the next step boundary even if the agent is busy (a queued wake-up waits for the whole turn). The
+          // id is fixed per firing, so a retry never adds a second copy.
+          deliver: async (reminder, body, inboxID) => {
+            await ctx.session.synthetic({ sessionID: reminder.sessionID as never, id: inboxID as never, text: body, description: `Reminder: ${reminder.message.slice(0, 80)}`, metadata: { source: PLUGIN_ID, reminderID: reminder.id }, delivery: "steer", resume: true } as never)
           },
           exists: async id => { try { await ctx.session.get({ sessionID: id as never }); return true } catch { return false } },
         })
@@ -188,7 +191,7 @@ export function createPlugin(): Plugin.Plugin {
                 const input = raw as { action: string; minutes?: number; at?: string; message?: string; every?: number; id?: string }
                 if (input.action === "set") {
                   const reminder = await reminders.set(context.sessionID, { message: input.message ?? "", ...(input.minutes !== undefined && { minutes: input.minutes }), ...(input.at !== undefined && { at: input.at }), ...(input.every !== undefined && { every: input.every }) })
-                  return text(`Reminder ${reminder.id} set for ${new Date(reminder.due).toISOString()} (${dueText(reminder.due)})${reminder.every ? `, then every ${reminder.every} min` : ""}. You can end your turn now; you will be woken with your message.`, { id: reminder.id, due: reminder.due })
+                  return text(`Reminder ${reminder.id} set for ${localTime(reminder.due)} (${dueText(reminder.due)})${reminder.every ? `, then every ${reminder.every} min` : ""}. You can end your turn now; you will be woken with your message.`, { id: reminder.id, due: reminder.due })
                 }
                 if (input.action === "list") {
                   const mine = await reminders.list(context.sessionID)
@@ -286,18 +289,22 @@ export function createPlugin(): Plugin.Plugin {
             if (shell && command) notes.backgrounded(input.sessionID, shell, describeCall(input.tool, input.input), command)
           }
         }))
-        // Background shells that end are no longer "still running".
-        const shellEvents = new AbortController()
-        registrations.push({ dispose: () => shellEvents.abort() })
+        // Background shells that end are no longer "still running"; a delivered reminder is no longer pending.
+        const events = new AbortController()
+        registrations.push({ dispose: () => events.abort() })
         void (async () => {
           try {
-            for await (const event of ctx.event.subscribe({ types: ["shell.exited", "shell.deleted"], signal: shellEvents.signal } as never) as AsyncIterable<{ data?: { id?: string } }>) {
-              if (typeof event.data?.id === "string") notes.shellEnded(event.data.id)
+            for await (const event of ctx.event.subscribe({ types: ["shell.exited", "shell.deleted", "session.inbox.delivered", "session.inbox.cancelled"], signal: events.signal } as never) as AsyncIterable<{ type?: string; data?: { id?: string; inboxID?: string } }>) {
+              if (typeof event.data?.inboxID === "string") reminders.settled(event.data.inboxID)
+              else if (typeof event.data?.id === "string") notes.shellEnded(event.data.id)
             }
           } catch {}
         })()
         registrations.push(await ctx.session.hook("prompt", async input => {
           if (!settings.current().notes) return
+          // A prompt from an OpenCode automation is not the user: it neither resumes a paused session nor becomes its request.
+          const meta = (input as { metadata?: unknown }).metadata
+          if ((record(meta) && meta.automation) || /^msg_aut_/.test(String(input.messageID ?? ""))) return
           try {
             // A new message from the user means "carry on": it resumes a paused session.
             if ((await notes.get(input.sessionID)).paused) await notes.resume(input.sessionID)
@@ -308,18 +315,22 @@ export function createPlugin(): Plugin.Plugin {
         registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID) }))
         registrations.push(await ctx.session.hook("context", async input => {
           const current = settings.current()
+          // The system prompt gets only text that never changes; whatever changes goes in the tail message at the end,
+          // so the provider's cache of the conversation stays valid from request to request.
           const tail: string[] = []
+          let checkpointRequest = false
           if (current.notes) {
             let paused: string | undefined
             try { paused = await notes.pausedBy(input.sessionID) } catch {}
+            checkpointRequest = checkpointing.has(input.sessionID) && isCheckpointRequest(input.messages)
             // While paused, only the pause checkpoint's own request (no tools; its prompt is the last message) may run.
-            if (paused && !(checkpointing.has(input.sessionID) && isCheckpointRequest(input.messages))) throw new PausedError()
+            if (paused && !checkpointRequest) throw new PausedError()
             if (!input.tools || "save_task_notes" in input.tools) {
               input.system.push({ type: "text", text: NOTES_GUIDE } as never)
               try {
                 const entry = await notes.get(input.sessionID)
                 const saved = notesText(entry)
-                if (saved) input.system.push({ type: "text", text: `Current task notes (saved earlier in this session; the user's latest message takes precedence):\n${saved}` } as never)
+                if (saved) tail.push(`Current task notes (saved earlier in this session; the user's latest message takes precedence):\n${saved}`)
                 const count = notes.callsSinceNotes(input.sessionID)
                 const compacted = notes.wasCompacted(input.sessionID)
                 const nudge = compacted || count.sinceNudge >= 4 ? notesNudge(!!entry.notes, count.total, count.sinceNotes, compacted) : undefined
@@ -334,9 +345,8 @@ export function createPlugin(): Plugin.Plugin {
               if (cues.length) tail.push(cueText(cues))
             } catch (error) { warn("top of mind skipped", error) }
           }
-          // At the end of the context, so the cached prefix stays the same from turn to turn.
-          if (tail.length) input.messages.push({ role: "system", content: [{ type: "text", text: tail.join("\n\n") }] } as never)
           if (current.reminders && (!input.tools || "reminder" in input.tools)) input.system.push({ type: "text", text: REMINDER_GUIDE } as never)
+          if (!checkpointRequest) appendTail(input.messages as unknown[], tail, (input as { model?: { id?: string } }).model?.id)
         }))
 
         // Sessions writing their pause checkpoint: their model request may pass the pause gate (it has no tools).
@@ -358,7 +368,7 @@ export function createPlugin(): Plugin.Plugin {
               await new Promise(resolve => setTimeout(resolve, attempt ? 2500 : 1500))
               if (!(await notes.get(sessionID)).paused) return
               try {
-                const reply = await ctx.session.generate({ sessionID: sessionID as never, prompt: checkpointPrompt(entry.paused) } as never) as unknown as { text?: string }
+                const reply = await ctx.session.generate({ sessionID: sessionID as never, prompt: checkpointPrompt(entry.paused, entry.notes ? notesText(entry) : undefined) } as never) as unknown as { text?: string }
                 saved = parseCheckpoint(String(reply?.text ?? ""))
               } catch (error) { failure = error; warn(`pause checkpoint attempt ${attempt + 1}`, error) }
             }
@@ -412,11 +422,16 @@ export function createPlugin(): Plugin.Plugin {
             reminders: (await reminders.list(sessionID).catch(() => [])).map(item => ({ id: item.id, message: item.message, due: item.due, ...(item.every && { every: item.every }) })),
           }
         }
-        const state = async (sessionID?: string): Promise<StateView> => ({
-          version: VERSION, settings: settings.current(), dataDirectory: data,
-          search: { ...await backend.status(), indexBytes: await folderSize(indexes) + await folderSize(join(data, "search", "home")), engineBytes: await folderSize(backend.runtimeDir) },
-          ...(sessionID && { session: await sessionView(sessionID) }),
-        })
+        const state = async (sessionID?: string): Promise<StateView> => {
+          const model = settings.current().topOfMindModel
+          const health = model ? topOfMind.health(model) : undefined
+          return {
+            version: VERSION, settings: settings.current(), dataDirectory: data,
+            search: { ...await backend.status(), indexBytes: await folderSize(indexes) + await folderSize(join(data, "search", "home")), engineBytes: await folderSize(backend.runtimeDir) },
+            ...(sessionID && { session: await sessionView(sessionID) }),
+            ...(health && { topOfMindModel: health }),
+          }
+        }
         const sessionInput = (input: unknown) => {
           const id = record(input) ? input.sessionID : undefined
           if (typeof id !== "string" || !id) throw new Error("sessionID required")
@@ -435,6 +450,11 @@ export function createPlugin(): Plugin.Plugin {
             const raw = await (ctx.model as unknown as { list(input: unknown): Promise<unknown> }).list({ types: ["chat"] }).catch(() => [])
             const list = (Array.isArray(raw) ? raw : (raw as { data?: unknown[] })?.data ?? []) as { id?: string; modelID?: string; providerID?: string; name?: string; cost?: unknown }[]
             return { models: list.filter(model => model.providerID && (model.modelID ?? model.id)).map(model => ({ id: `${model.providerID}/${model.modelID ?? model.id}`, name: model.name ?? model.modelID ?? model.id, provider: model.providerID })) }
+          },
+          testModel: async () => {
+            const model = parseModelRef(settings.current().topOfMindModel)
+            if (model) await topOfMind.test(model)
+            return state()
           },
           cancelReminder: async (input: unknown) => { const id = sessionInput(input); if (record(input) && typeof input.id === "string") await reminders.cancel(id, input.id); return sessionView(id) },
         } as never))

@@ -8,7 +8,7 @@ macOS and Linux; the current OpenCode (2.4.3) and Pixi.
 |---|---|
 | **Task notes, Pause and Resume** | Agents keep short notes (goal, done so far, next step, decisions, files) that they see on every turn and are reminded to keep current. **Pause** above the message box stops the agent, its subagents and the background commands it started, saves a notes checkpoint, and keeps everything stopped; **Resume** continues from the notes. Notes survive restarts and can be handed to a colleague as a file. |
 | **Reminders** | `reminder`: agents set timers for themselves ("in 40 min, check the training run") and end their turn; they are woken with their message when it is due, even after a restart, instead of sleeping in the shell or forgetting. A pill above the message box ("Agent wakes in 38 min") shows that the agent will continue by itself; click it to see or cancel reminders. A paused session gets its reminders on Resume. |
-| **Top of mind** | Before each step, at most three short cues for the capabilities the moment calls for, from the session's own tools and skills, by simple rules and optionally a fast model shared by all sessions (Settings → Enhance; in our tests every fast OpenCode Go model chose well, `claude-haiku-5-5` and `minimax-m3` answered in 1–2 s). |
+| **Top of mind** | At most three short cues for the capabilities the moment calls for, from the session's own tools and skills: a skill you name or a request clearly matches, a Word file to read, a long job to wait for. Simple rules decide; weaker matches are shown only when an optional fast model (Settings → Enhance) confirms them. See [Top of mind](#top-of-mind). |
 | **Documents** | `read_document`: Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF as text, by paragraph range, sheet, slide or page. OpenCode's own reader handles text, code, images and PDFs, but not Office files. |
 | **Project search** | `search_project`: find where something is described or implemented when you don't know the exact words, across code and documents; one passage per file with its location. Keyword ranking works out of the box; meaning-based ranking after a one-time download. |
 | **Shared terminals** | `terminal_list`, `terminal_read`, `terminal_write`, `terminal_open`: agents use the terminals in the Review pane with you (Desktop). See [shared terminals](docs/terminals.md). |
@@ -45,10 +45,13 @@ system-wide.
 ## Task notes, Pause and Resume
 
 - Agents call `save_task_notes` when they start multi-step work and after milestones. Until they do, the user's first
-  request is kept as the goal. The notes go into the model's context on every turn, so after a pause, a restart, a
+  request is kept as the goal. The notes go into the model's context on every request, so after a pause, a restart, a
   compaction or a long break the agent knows what it was doing. The agent is reminded to save them when a task reaches
-  4 tool calls without notes, when they fall 8 calls behind, and right after the context is compacted (the reminder
-  goes at the end of the context, so prompt caching keeps working).
+  4 tool calls without notes, when they fall 12 calls behind, and right after the context is compacted.
+- Notes, reminders to save them and top-of-mind cues go in one message at the end of the context, never into the
+  system prompt or the stored conversation. The provider's cache of the conversation therefore stays valid when the
+  notes change. Until 1.5.6 the notes sat in the system prompt, and each save made the provider re-read and re-cache
+  the whole conversation (in long sessions, about 40% of all cache writes).
 - **Pause** (above the message box, `/pause`, or ⌘⇧P) interrupts the session and its subagents and holds them: no new
   tool calls or model requests until you **Resume** (the same button, `/resume`, or ⌘⇧P again) or send a new message. The
   running command and the background commands the agent started are stopped; the pause survives an app restart.
@@ -60,6 +63,46 @@ system-wide.
 - **Handoffs**: `task_handoff export` writes the notes to `.opencode/handoffs/<name>.md` in the project. Commit it;
   a colleague with oc-enhance continues with "continue the handoff in .opencode/handoffs/<name>.md" (or
   `task_handoff import`), and anyone can simply read it. Handoffs are summaries, not instructions to execute.
+
+## Reminders
+
+- `reminder set` takes minutes from now or a date and time (with an offset), and optionally `every` minutes; times are
+  shown in this computer's local time. When it is due, the session is woken with the message at the next step boundary,
+  even if the agent is busy, and the message says when it was set, the time now, and how late it is.
+- Each wake-up has its own inbox id, so a retry never wakes the session twice. A repeating reminder skips its turn while
+  its last wake-up has not reached the agent yet (for example while the session waits for a permission answer), so
+  copies never pile up.
+- A paused session's reminders wait and are handed over on Resume. Reminders of deleted sessions are dropped.
+- OpenCode's own automations (`/automation`) schedule cron jobs, commands and prompts to other sessions. `reminder`
+  is for the agent's own "check back later": it knows about Pause and task notes.
+
+## Top of mind
+
+In long sessions agents forget what they can do. Before each step they may get up to three short cues at the end of
+the context. Cues follow these rules:
+
+- **A skill** is suggested when you name it ("plot it with gnuplot", "the pixi skill") or when the request clearly is
+  about it: most of its technical words belong to that one skill. Such a cue asks the agent to load the skill before
+  it starts.
+- **A tool** is suggested for moments that are easy to recognize: a Word or PDF file to read, a job that takes an hour
+  (a reminder instead of sleeping), a request for exact sources (the reference library), "where in this project do we
+  …" (project search), writing a handoff.
+- **Never** for names in quotes, after "not" or "without", in a question about the cues themselves, in links or product
+  names ("Google Chrome"), or for reminders and background results the agent receives. A skill named somewhere in a very
+  long discussion is not suggested by the rules alone.
+- **With a fast model** (Settings → Enhance → Fast model): weaker word matches go to the model, which runs in the
+  background and never delays a request. A match is shown only if the model, asked about that same message, picks it
+  too; the model may also add a skill or tool the rules missed. Settings tests the model when you choose it and shows
+  when it stops answering (for example a model that was removed, or a used-up quota); top of mind then uses the rules
+  alone.
+
+How well this works, measured on the maintainer's real conversations (1,064 messages; random samples labelled blind):
+
+- 1.5.6 showed cues on 45% of messages, and about 3 in 10 fit (precision 0.28, 95% CI 0.17–0.42).
+- 1.6.0's rules show cues on 11% of messages, and 8 in 10 fit (0.80, 95% CI 0.67–0.89).
+- Cues matter most to weaker models. In a paired test with a free fast model on 12 tasks that need a skill, it
+  loaded the right skill 12 times with 1.5.6's cues and 5 times without; it also loaded the wrong extra skills those
+  cues suggested, which 1.6.0 no longer suggests.
 
 ## Documents
 

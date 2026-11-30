@@ -1,12 +1,26 @@
 // Top of mind: in long chats agents forget capabilities they have (a tool for Office files, reminders, a skill, the
 // reference library). Each model request gets at most a few short cues for the capabilities this moment calls for,
-// chosen from the session's own tools and skills (OpenCode's built-ins, every plugin, MCP) by simple rules and, if the
-// user picked one in Settings, a fast model that runs in the background between turns and never delays a request.
-// Cues go at the end of the context (prompt caching keeps working), each at most twice per user message, and not for
-// capabilities the agent already used for it.
+// chosen from the session's own tools and skills (OpenCode's built-ins, every plugin, MCP) by rules and, if the user
+// picked one in Settings, a fast model that runs in the background and never delays a request.
+// An irrelevant cue costs more than a missing one (it distracts, and weaker models follow it), so the rules show a skill
+// only when the user names it or the request clearly matches it (then as an instruction to load it). Weaker word
+// matches, which on real conversations were right about one time in ten, are shown only when the fast model confirms
+// them. Quoted, negated and "why was X suggested" mentions are not requests. The skill cues for a user message are
+// fixed at its first request (no weaker ones fill in later), each is shown at most twice, and the fast model's answer
+// counts only for the message it was asked about.
 
 export interface Capability { readonly name: string; readonly kind: "tool" | "skill"; readonly summary: string; /** The full description (skills), for matching. */ readonly detail?: string }
-export interface Cue { readonly name: string; readonly why: string; readonly source: "rule" | "model" }
+export interface Cue {
+  readonly name: string
+  readonly why: string
+  readonly source: "rule" | "model"
+  /** Worded as an instruction: a skill the user named, or a strong, focused match. */
+  readonly strong?: boolean
+  /** A skill matched by shared words only (the fast model may overrule it). */
+  readonly matched?: boolean
+  /** Too weak to show on its own: shown only when the fast model, asked about this message, picks it too. */
+  readonly candidate?: boolean
+}
 
 /** One line per capability: the tool's or skill's own description, first sentence. */
 export function capabilityIndex(tools: Record<string, { description?: string }> | undefined, skills: readonly { name: string; description?: string }[] = []): Capability[] {
@@ -20,8 +34,10 @@ export function capabilityIndex(tools: Record<string, { description?: string }> 
 export interface Recent {
   /** The latest message from the user (empty when there is none). */
   readonly user: string
-  /** The recent conversation as plain text, newest last, for the model and the rules. */
+  /** The recent conversation as plain text, newest last, for the model. */
   readonly text: string
+  /** Recent tool calls and results (not the user's words), for rules about the moment. */
+  readonly activity: string
   /** Capabilities used since the latest user message ("read_document", "skill:pixi"). */
   readonly used: ReadonlySet<string>
   /** Tool calls in the whole visible conversation. */
@@ -40,15 +56,19 @@ const textOf = (content: unknown): string => {
   }).filter(Boolean).join("\n")
 }
 
+/**
+ * Messages that arrive as user-role text but are not the user's words: reminders, background results, checkpoints, and
+ * the prompt oc-enhance sends when the user resumes a paused session.
+ */
+const NOTICE = /^\s*(<(reminder|background-result|conversation-checkpoint)\b|Resume the paused task\. Check your task notes)/
+
 /** Reads the request's messages (OpenCode's model messages: user, assistant with tool calls, tool results). */
 export function recent(messages: unknown): Recent {
   const list = Array.isArray(messages) ? messages as { role?: string; content?: unknown }[] : []
   let lastUser = -1
   for (let index = list.length - 1; index >= 0; index--) {
     const message = list[index]!
-    // Our own cues and nudges come as system messages; plugin reminders and wake-ups are user-role text too.
-    // Host notices (background results, a compaction's checkpoint summary) are user-role too, but not the user's words.
-    if (message.role === "user" && textOf(message.content).trim() && !/^\s*<(reminder|background-result|conversation-checkpoint)\b/.test(textOf(message.content))) { lastUser = index; break }
+    if (message.role === "user" && textOf(message.content).trim() && !NOTICE.test(textOf(message.content))) { lastUser = index; break }
   }
   const used = new Set<string>()
   let calls = 0
@@ -65,24 +85,45 @@ export function recent(messages: unknown): Recent {
     }
   })
   const user = lastUser >= 0 ? textOf(list[lastUser]!.content).trim() : ""
-  const tail = list.slice(-12).filter(message => message.role !== "system").map(message => `${message.role}: ${textOf(message.content)}`).join("\n")
-  return { user, text: tail.slice(-6000), used, calls }
+  const last = list.slice(-12).filter(message => message.role !== "system")
+  const text = last.map(message => `${message.role}: ${textOf(message.content)}`).join("\n")
+  const activity = last.filter(message => message.role !== "user" || NOTICE.test(textOf(message.content))).map(message => textOf(message.content)).join("\n")
+  return { user, text: text.slice(-6000), activity: activity.slice(-3000), used, calls }
 }
 
 interface Rule { readonly name: string; readonly when: (recent: Recent) => boolean; readonly why: string }
-const has = (pattern: RegExp) => (recent: Recent) => pattern.test(recent.user)
-const RULES: readonly Rule[] = [
-  { name: "read_document", when: recent => /\.(docx|xlsx|pptx|pdf)\b/i.test(recent.user) || /\.(docx|xlsx|pptx)\b/i.test(recent.text.slice(-1500)), why: "read Word, Excel, PowerPoint or PDF files as text (the read tool cannot open Office files)" },
-  { name: "reminder", when: has(/\b(check (back|on it|again|in)|later\b|in (a|an|\d+|a few) (min|minute|hour)|takes? (about |around |roughly )?(\d+|a few|several)|wait (for|until)|when it(’|'| i)s? (done|finished|ready)|once it (finishes|is done)|keep an eye|follow up|tomorrow)/i), why: "set a timer and end your turn instead of waiting, polling or sleeping in the shell; you are woken with your message" },
-  { name: "library_search", when: has(/\b(cite|citation|quote|quotation|reference(s)? for|according to|exact wording|which page|what does (the|a) (standard|paper|book|manual|guideline) say|source for)\b/i), why: "check exact wording, numbers or syntax in the reference library and cite the section it returns" },
-  { name: "search_project", when: has(/\b(where (is|are|do|does|did)|which (file|module|function|class)|find (the|where|all)|locate|look for the code|how does .{3,60} work in (this|the) (project|repo|codebase))\b/i), why: "find where something is described or implemented when you don't know the exact words" },
-  { name: "terminal_read", when: has(/\b(my terminal|the terminal|terminal (tab|window)|in the review pane|what('s| is) (running|happening) in)\b/i), why: "read what the user's shared terminal shows (and terminal_write to type into it)" },
-  { name: "task_handoff", when: has(/\b(hand ?off|handover|colleague|someone else (can|will)|pick (this|it) up (tomorrow|later)|continue (this )?(tomorrow|next week))\b/i), why: "write the task notes to a handoff file in the project that someone else can continue from" },
-  { name: "skill:pixi", when: has(/\b(pip install|virtualenv|venv|conda (create|install)|uv (add|pip|run)|requirements\.txt|set up (a|the) (python )?(environment|env|toolchain))\b/i), why: "load the pixi skill: environments for scripts and projects in any language" },
+// Rules read the request itself: not quoted passages (often the agent's own earlier words) or talk about the cues.
+const has = (pattern: RegExp) => (recent: Recent) => pattern.test(requestText(recent.user))
+// Waiting for something: "check back on it", "takes about an hour", "let me know when the build is done". Not a plain
+// "later" ("we can look at that later" puts something off; it does not ask the agent to wait).
+const REMIND = [
+  /\b(check back|check (in )?on (it|this|that|them|the [\w-]+)( again)? (later|in\b|tomorrow|when\b)|come back to (it|this|that) later|report back|keep an eye on|ping me|remind (me|yourself|us))\b/i,
+  /\b(check|look|come back|get back|revisit)\b[^.!?\n]{0,40}\bin (a|an|\d+|a few|several|half an) (sec|second|min|minute|hour|day)s?\b/i,
+  /\btakes? (about |around |roughly |up to |over |at least )?(\d+|a few|several|an?) (min|minute|hour)s?\b/i,
+  /\bwait (for|until)[^.!?\n]{0,40}\b(finish|finishes|finished|complete|completes|completed|done|ready)\b/i,
 ]
-
-const WORDS = (text: string) => new Set(text.toLowerCase().match(/[a-z][a-z0-9+-]{3,}/g) ?? [])
-const GENERIC = new Set("use when load before work with this that from your into make about other only also each more them they then their what which have will should could would using used uses".split(" "))
+const DOCUMENT = /\.(docx|xlsx|pptx|pdf)\b/i
+const READING = /\b(read|reads|reading|summari[sz]e|summary|open|look (at|through|into)|extract|parse|review|check|compare|go through|what does|what'?s in|according to|quote|translate|convert|skim|analy[sz]e|tell me about)\b/i
+// Looking for code: "where is the retry logic implemented", "where in this project do we …", "which file defines …".
+// Not "where are we at" or "where is it" (status questions).
+const CODE_SEARCH = /\b(where (is|are) (the |our |this |that |a )?[\w .()-]{2,60}? (implemented|defined|declared|handled|configured|computed|parsed|stored|called|created|initiali[sz]ed|registered|loaded|validated|built|wired|set up)\b|where (in|inside) (this|the|our) (project|repo|repository|codebase|code)\b|where do(es)? (we|it|the code|this project|the app) (handle|implement|define|set up|compute|parse|store|call|create|load|validate|check|configure|register)\b|which (file|module|function|class|method|component)s? (defines?|implements?|handles?|contains?|sets? up|calls?|creates?|parses?|registers?)\b|find (the code (that|for|which|where)|where (we|it|the code)|all (the )?(places|uses|usages|callers|references) (of|to|for))\b|look for the code\b|how does .{3,60} work in (this|the|our) (project|repo|codebase|code)\b)/i
+const RULES: readonly Rule[] = [
+  { name: "read_document", when: recent => { const text = requestText(recent.user); return (DOCUMENT.test(text) && READING.test(text)) || /\.(docx|xlsx|pptx)\b/i.test(recent.activity.slice(-1500)) }, why: "read Word, Excel, PowerPoint or PDF files as text (the read tool cannot open Office files)" },
+  {
+    name: "reminder",
+    when: recent => { const text = requestText(recent.user); return REMIND.some(pattern => pattern.test(text)) },
+    why: "set a timer and end your turn instead of waiting, polling or sleeping in the shell; you are woken with your message",
+  },
+  // Asking for sources: "cite the section", "give a citation", "according to the standard", "quote the exact definition".
+  // Not "citations" as a word in other work ("don't mention which papers have the citations").
+  { name: "library_search", when: has(/\b((cite|citing) (the |a |an |its |their |your |this |that |which |every |each )?(sources?|section|sections|page|pages|paper|papers|standard|book|manual|spec|reference|references|definition)|(give|add|include|provide|with|need) (me )?(a |the |exact )?(citations?|references|sources)\b(?! (at|in) the (end|footer))|according to (the |a |an )?(standard|paper|book|manual|spec|specification|guideline|docs?|documentation|literature)|exact (wording|definitions?|text|quote)|which (page|section) (of|in|says)|what does (the |a |an )?[\w .-]{0,30}(standard|paper|book|manual|guideline|spec|specification) say|source for (this|that|the|these)|(quote|quoting) (the |from )(standard|paper|book|manual|spec|section|definition|docs))/i), why: "check exact wording, numbers or syntax in the reference library and cite the section it returns" },
+  { name: "search_project", when: has(CODE_SEARCH), why: "find where something is described or implemented when you don't know the exact words" },
+  { name: "terminal_read", when: has(/\b(my terminal|the terminal|terminal (tab|window)|in the review pane|what('s| is) (running|happening) in)\b/i), why: "read what the user's shared terminal shows (and terminal_write to type into it)" },
+  // Handing the agent's work to someone: "write a handoff", "so a colleague can continue". Not handing off a model or
+  // data, and not "pick it up later" (task notes cover that).
+  { name: "task_handoff", when: has(/\b((write|make|create|export|prepare|leave|do) (a |an |the )?([\w-]+ )?(handoff|hand-off|handover)\b|hand (this|it|the work|the task|this work|this task) (off|over) to|so (that )?(a |my |the )?(colleague|coworker|co-worker|teammate|someone else|another (person|developer|agent)) can (continue|pick (it|this) up|take over))/i), why: "write the task notes to a handoff file in the project that someone else can continue from" },
+  { name: "skill:pixi", when: has(/\b(pip install|virtualenv|venv|conda (create|install)|uv (add|pip|run)|requirements\.txt|set up (a|the) (python )?(environment|env|toolchain))\b/i), why: "environments for scripts and projects in any language" },
+]
 
 // Words that say nothing about which skill fits ("write", "file", "help", "code"): never count toward a match.
 const STOP = new Set(("a about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing done down during each few for from further had has have having he her here hers him his how i if in into is it its just let like me more most my no nor not now of off on once only or other our out over own same she should so some such than that the their them then there these they this those through to too under until up very was we were what when where which while who whom why will with would you your yours " +
@@ -100,7 +141,10 @@ const COMMON = new Set(("review everyth gap gaps release releas quality high low
   "latest change chang changes ready finish finished start started stop stopped keep working work going goes everything " +
   "anything something nothing part parts whole full level levels kind kinds type types case cases detail details step " +
   "steps result results test tested testing system systems process processes support supported option long short large " +
-  "small fast slow simple hard easy common general specific main more less many much few several each every").split(" ").map(word => stem(word)))
+  "small fast slow simple hard easy common general specific main more less many much few several each every " +
+  "research paper papers online today operator model models overview look looking learn improve improvement better " +
+  "last log logs implement implementation instruction instructions conversation conversations language languages " +
+  "sometimes ignore ignored server servers usage").split(" ").map(word => stem(word)))
 /** Content words of a text, stemmed; hyphenated words count as a whole and as their parts ("isaac-sim", "isaac", "sim"). */
 export function contentWords(text: string): Set<string> {
   const out = new Set<string>()
@@ -111,6 +155,28 @@ export function contentWords(text: string): Set<string> {
     }
   }
   return out
+}
+
+/** Double-quoted passages ("…", “…”) are someone else's words (an example, a title, a cue being discussed), not the request. */
+export const unquoted = (text: string) => text.replace(/"[^"\n]{0,400}"|“[^”\n]{0,400}”/g, " ")
+
+// "not gnuplot", "without the polars skill", "don't load odin": the name is mentioned but not wanted.
+const NEGATED = /(\b(not|no|without|instead of|rather than|except|never|nor)\s+((the|a|an|any|use|using|load|loading|with)\s+){0,2}|\b(do not|don'?t|doesn'?t|didn'?t|won'?t|shouldn'?t)\s+(use|load|need|want|suggest|recommend)\s+(the\s+|a\s+|any\s+)?)$/i
+// A question about the suggestions themselves ("why do the cues keep suggesting tensor-networks").
+const META = /\b(cues?|cued|top of mind|suggester|(keeps?|kept) (suggesting|showing|recommending|coming up|popping up)|(was|were|is|are|got|get|being|be) (suggested|recommended|cued)|suggested skills?|skill suggestions?)\b/i
+
+/** Whether the text names the skill as something to use (`pattern` matches the name). */
+function namedForUse(text: string, pattern: RegExp): boolean {
+  for (const match of text.matchAll(pattern)) {
+    const start = (match.index ?? 0) + (match[1]?.length ?? 0)
+    const before = text.slice(0, start)
+    const from = Math.max(before.lastIndexOf(". "), before.lastIndexOf("? "), before.lastIndexOf("! "), before.lastIndexOf("\n")) + 1
+    const rest = text.slice(start).search(/[.?!](\s|$)|\n/)
+    const sentence = text.slice(from, rest < 0 ? undefined : start + rest)
+    if (NEGATED.test(before.slice(-40)) || META.test(sentence)) continue
+    return true
+  }
+  return false
 }
 
 /**
@@ -133,115 +199,179 @@ export function familyFilter(index: readonly Capability[], message: string): (na
   }
 }
 
+export interface SkillMatch {
+  readonly name: string
+  readonly score: number
+  /** The user named the skill as something to use. */
+  readonly named: boolean
+  /** Distinctive words of the message the skill's description shares. */
+  readonly words: readonly string[]
+  /** Worth an instruction: named, or a strong match that clearly leads in a focused message. */
+  readonly strong: boolean
+}
+
 /**
- * Skills whose distinctive words the user's message uses, best first. A word counts by how few skills mention it (a
- * word in one skill's description says a lot, a word in ten says little); words of the skill's own name count double.
- * A skill is suggested only when its score is clearly high and clearly ahead of the others.
+ * The request part of a message: without quoted passages, links, product names that merely contain a skill's name
+ * ("Google Chrome", "Google Scholar") and sentences about the suggestions themselves.
  */
-export function skillMatches(index: readonly Capability[], message: string, options: { threshold?: number; max?: number } = {}): { name: string; score: number }[] {
+export const requestText = (message: string) => unquoted(message)
+  .replace(/\bhttps?:\/\/\S+|\bwww\.\S+/gi, " ")
+  .replace(/\bgoogle (chrome|scholar|search|maps|cloud|colab|play|pixel|fonts|analytics|meet|gemini|earth|translate)\b/gi, " ")
+  .split(/(?<=[.?!])\s+|\n+/).filter(sentence => !META.test(sentence)).join(" ")
+
+/** Every skill the message has some evidence for, best first (see skillMatches for which of them become cues). */
+export function skillScores(index: readonly Capability[], message: string): { scores: SkillMatch[]; size: number } {
   const skills = index.filter(item => item.kind === "skill")
-  if (!skills.length) return []
-  const allowed = familyFilter(index, message)
+  if (!skills.length) return { scores: [], size: 0 }
+  const text = requestText(message)
+  const allowed = familyFilter(index, text)
   const docs = skills.map(skill => { const name = skill.name.slice("skill:".length); return { skill, name: contentWords(name.replace(/[-_]/g, " ") + " " + name), words: contentWords(`${name} ${skill.detail ?? skill.summary}`) } })
   const df = new Map<string, number>()
   for (const doc of docs) for (const word of doc.words) df.set(word, (df.get(word) ?? 0) + 1)
-  const said = contentWords(message)
-  const lower = message.toLowerCase()
+  const said = contentWords(text)
+  const lower = text.toLowerCase()
   const n = docs.length
-  const scored = docs.map(doc => {
-    let score = 0, distinct = 0
-    for (const word of said) if (doc.words.has(word)) {
+  const scores = docs.map(doc => {
+    // The skill's name in the message ("odin", "opencv", "isaac-sim") is a strong signal. A name that is an everyday
+    // word ("arrow", "polars") counts only when the user asks to use it ("with polars", "the arrow skill").
+    const full = doc.skill.name.slice("skill:".length)
+    const name = full.replace(/[^a-z0-9_-]/gi, "").replace(/[-_]/g, "[- _]?")
+    const pattern = EVERYDAY.has(full)
+      ? new RegExp(`(^|[^a-z0-9-])((with|using|use|via|load|in) (the )?${name}\\b(?![.\\w])|${name} skill\\b|skill ${name}\\b)`, "gi")
+      : new RegExp(`(^|[^a-z0-9-])${name}(?![a-z0-9-]|\\.[a-z0-9])`, "gi")
+    const named = namedForUse(lower, pattern)
+    // Named but not wanted ("not with gnuplot"): the words of its name are no evidence either.
+    const unwanted = !named && new RegExp(`(^|[^a-z0-9-])${full.replace(/[^a-z0-9_-]/gi, "").replace(/[-_]/g, "[- _]?")}(?![a-z0-9-])`, "i").test(lower)
+    let score = 0
+    const words: string[] = []
+    for (const word of said) if (doc.words.has(word) && !(unwanted && doc.name.has(word))) {
       const common = COMMON.has(word) && !doc.name.has(word)
       const weight = Math.log((n + 1) / df.get(word)!) * (doc.name.has(word) ? 2 : 1) * (common ? 0.5 : 1)
       score += weight
-      if (weight >= 1.5 && !common) distinct++  // a technical word few skills share
+      if (weight >= 1.5 && !common) words.push(word)  // a technical word few skills share
     }
-    // The skill's full name in the message ("odin", "opencv", "isaac-sim") is a strong signal, unless the name is an
-    // everyday word ("arrow", "rerun") that people use without meaning the tool.
-    const full = doc.skill.name.slice("skill:".length)
-    const named = !EVERYDAY.has(full) && new RegExp(`(^|[^a-z0-9-])${full.replace(/[-_]/g, "[- _]?")}(?![a-z0-9-]|\\.[a-z0-9])`, "i").test(lower)
     if (named) score += 6
     // One distinctive word is too little evidence ("release", "gaps" in a meta question) unless it is the name.
-    return { name: doc.skill.name, score: distinct >= 2 || named ? score : 0 }
+    return { name: doc.skill.name, score: words.length >= 2 || named ? score : 0, named, words, strong: named }
   }).filter(item => item.score > 0 && allowed(item.name)).sort((a, b) => b.score - a.score)
-  const threshold = options.threshold ?? 6
-  const top = scored[0]?.score ?? 0
-  if (top < threshold) return []
-  return scored.filter(item => item.score >= Math.max(threshold, top * 0.6)).slice(0, options.max ?? 2)
+  return { scores, size: said.size }
 }
 
-/** Cues by rules only: cheap, predictable, for the moments that are easy to recognize. */
+/**
+ * Skills whose distinctive words the user's message uses, best first. A word counts by how few skills mention it (a
+ * word in one skill's description says a lot, a word in ten says little); words of the skill's own name count double.
+ * A skill is suggested only when its score is clearly high and clearly ahead of the others; in a long message (which
+ * mentions many things) only a skill the user names or a clear winner; a second skill only when named or nearly as
+ * strong with evidence of its own.
+ */
+export function skillMatches(index: readonly Capability[], message: string, options: { threshold?: number; max?: number } = {}): SkillMatch[] {
+  const { scores, size } = skillScores(index, message)
+  const threshold = options.threshold ?? 6
+  const named = scores.filter(item => item.named)
+  const top = scores.find(item => !item.named)
+  const picked: SkillMatch[] = [...named]
+  if (top && top.score >= threshold) {
+    const next = scores.find(item => !item.named && item !== top)
+    const lead = next ? top.score / next.score : Infinity
+    // Long messages mention many things: there the leader must stand out more, and very long ones need a name.
+    const long = size > 40
+    const ok = size <= 120 && (!long || (lead >= 1.6 && top.words.length >= 3))
+    // With a skill named, only a more specific skill of its family joins ("in Jai … arena allocator" → jai-systems),
+    // not a neighbour that shares its vocabulary (zenoh → dora).
+    const family = !named.length || named.some(item => top.name.startsWith(`${item.name}-`))
+    if (ok && family) {
+      // Strong: a focused technical request, most of whose distinctive words are this skill's (in real conversations,
+      // matches covering less of the message were mostly wrong).
+      const coverage = top.words.length / Math.max(1, size)
+      const strong = !long && top.words.length >= 4 && coverage >= 0.3 && top.score >= 12
+      picked.push({ ...top, strong })
+      // A second skill: almost as strong, with distinctive words of its own.
+      const own = next ? next.words.filter(word => !top.words.includes(word)) : []
+      if (!named.length && next && !long && next.score >= Math.max(threshold, top.score * 0.8) && own.length >= 2) picked.push({ ...next, strong: false })
+    }
+  }
+  return picked.slice(0, options.max ?? 2)
+}
+
+/** A message this long (content words) is a discussion: a skill named in it is only a candidate for the model. */
+const DISCUSSION = 100
+
+/**
+ * Cues by rules: cheap, predictable, for the moments that are easy to recognize. A skill matched by shared words alone
+ * comes back as a candidate (on real conversations such matches were right about one time in ten): it is shown only
+ * when the fast model confirms it. So is a skill named somewhere in a very long message.
+ */
 export function ruleCues(index: readonly Capability[], recent: Recent): Cue[] {
   const available = new Set(index.map(item => item.name))
-  const cues: Cue[] = RULES.filter(rule => available.has(rule.name) && !recent.used.has(rule.name) && rule.when(recent)).map(rule => ({ name: rule.name, why: rule.why, source: "rule" as const }))
-  // A skill whose distinctive words the user's message uses (see skillMatches).
+  const cues: Cue[] = RULES.filter(rule => available.has(rule.name) && !recent.used.has(rule.name) && rule.when(recent)).map(rule => ({ name: rule.name, why: rule.why, source: "rule" as const, ...(rule.name.startsWith("skill:") && { strong: true }) }))
   if (recent.user) {
+    const long = contentWords(requestText(recent.user)).size > DISCUSSION
     for (const match of skillMatches(index, recent.user)) {
       if (recent.used.has(match.name) || cues.some(cue => cue.name === match.name)) continue
       const skill = index.find(item => item.name === match.name)!
-      cues.push({ name: skill.name, why: `load the ${skill.name.slice(6)} skill: ${skill.summary.slice(0, 120)}`, source: "rule" })
+      const shown = match.strong && !(match.named && long)
+      cues.push({ name: skill.name, why: skill.summary.slice(0, 140), source: "rule", ...(shown ? { strong: true } : { candidate: true }), ...(!match.named && { matched: true }) })
     }
   }
-  // A skill named explicitly ("with gnuplot", "ml-metrics"), or sharing several words with the user's message.
-  if (recent.user) {
-    const said = WORDS(recent.user)
-    const lower = recent.user.toLowerCase()
-    for (const skill of index.filter(item => item.kind === "skill" && !recent.used.has(item.name) && !cues.some(cue => cue.name === item.name))) {
-      const name = skill.name.slice("skill:".length)
-      // A plain word ("report", "browser") is only a cue when the user asks to use it ("with gnuplot", "the pixi
-      // skill"); distinctive names (with a hyphen or digit, e.g. "ml-metrics") count when mentioned at all.
-      const pattern = name.replace(/[-_]/g, "[- _]?")
-      const distinctive = /[-_\d]/.test(name)
-      const named = name.length > 3 && (distinctive ? new RegExp(`\\b${pattern}\\b`, "i").test(lower) : new RegExp(`\\b(${pattern} skill|skill ${pattern}|(with|using|use|via) (the )?${pattern})\\b(?![.\\w])`, "i").test(lower))
-      const overlap = [...WORDS(skill.summary)].filter(word => word.length >= 5 && !GENERIC.has(word) && said.has(word)).length
-      if (named || overlap >= 3) cues.push({ name: skill.name, why: `load the ${name} skill: ${skill.summary.slice(0, 120)}`, source: "rule" })
-    }
-  }
-  const allowed = familyFilter(index, recent.user ?? "")
+  const allowed = familyFilter(index, requestText(recent.user ?? ""))
   return cues.filter(cue => !cue.name.startsWith("skill:") || allowed(cue.name)).slice(0, 4)
 }
 
 /** The tail message the agent sees. */
 export function cueText(cues: readonly Cue[]): string {
-  const skills = cues.filter(cue => cue.name.startsWith("skill:") && cue.source === "rule")
-  const others = cues.filter(cue => !skills.includes(cue))
+  const load = cues.filter(cue => cue.strong && cue.name.startsWith("skill:"))
+  const others = cues.filter(cue => !load.includes(cue))
   const lines: string[] = []
-  // A skill the request clearly matches is worth loading before the first step: it is cheap, and agents that explore
-  // first tend to forget it. Say so plainly; smaller models skip anything phrased as optional.
-  if (skills.length) lines.push(`Before you start, load ${skills.length === 1 ? "this skill" : "these skills"} with the skill tool (they match this request; skip only if clearly unrelated):\n${skills.map(cue => `- ${cue.name.slice(6)}: ${cue.why.replace(/^load the \S+ skill: /, "")}`).join("\n")}`)
-  if (others.length) lines.push(`Top of mind for this step (oc-enhance; only if useful, ignore otherwise):\n${others.map(cue => `- ${cue.name.startsWith("skill:") ? `skill ${cue.name.slice(6)}` : cue.name}: ${cue.why}`).join("\n")}`)
+  // A skill the user named, or that the request clearly matches, is worth loading before the first step: it is cheap,
+  // and agents that explore first tend to forget it. Smaller models skip anything phrased as optional.
+  if (load.length) lines.push(`Load ${load.length === 1 ? "this skill" : "these skills"} with the skill tool before you start (they match this request):\n${load.map(cue => `- ${cue.name.slice(6)}: ${cue.why}`).join("\n")}`)
+  if (others.length) lines.push(`Top of mind (oc-enhance; hints for this step, ignore any that do not fit):\n${others.map(cue => `- ${cue.name.startsWith("skill:") ? `skill ${cue.name.slice(6)}` : cue.name}: ${cue.why}`).join("\n")}`)
   return lines.join("\n\n")
 }
 
+/** Basic tools, and ones with their own reminders (notes), are never cues. */
+const BASIC = new Set(["read", "edit", "write", "patch", "shell", "grep", "glob", "webfetch", "websearch", "question", "save_task_notes", "todowrite", "subagent", "execute"])
+
 /** The prompt for the fast model (any chat model the user picked; it only ranks, it never acts). */
-export function modelPrompt(index: readonly Capability[], recent: Recent): string {
+export function modelPrompt(index: readonly Capability[], recent: Recent, proposed: readonly string[] = []): string {
+  const skills = index.filter(item => item.kind === "skill")
+  const tools = index.filter(item => item.kind === "tool" && !BASIC.has(item.name))
+  const line = (item: Capability) => `- ${item.name}: ${(item.kind === "skill" ? item.detail ?? item.summary : item.summary).slice(0, item.kind === "skill" ? 240 : 160)}`
   return [
-    "You help a coding agent remember its capabilities in a long session. Below are the capabilities it has and the latest part of the conversation.",
-    "Never pick save_task_notes (it has its own reminder). Pick at most 3 capabilities that the agent will probably need in its NEXT steps and might forget or misuse (e.g. using sleep instead of a reminder, reading a .docx with the plain read tool, answering a citation question from memory, not loading a relevant skill). Do not pick basic tools the agent obviously uses already (read, edit, shell, grep, glob, write). Pick none if nothing stands out.",
-    'Answer with JSON only: {"cues": [{"name": "<exact capability name>", "why": "<under 20 words, specific to this moment>"}]}',
+    "You help a coding agent remember its skills and tools; in long sessions it forgets them. Decide which of the ones listed below (if any) the agent should use for what the user asked in the latest user message, and for its next steps.",
+    "- Match on what the message and the current work are ABOUT, not on shared words. A skill fits only if its instructions would change how the agent does this exact task. A tool fits only if the agent is about to need it (for example reading a .docx, waiting for a long job, citing a source).",
+    "- Questions about the agent itself, its setup, its suggestions, planning, opinions or general discussion need nothing.",
+    "- If unsure, leave it out. Most steps need nothing, so {\"cues\": []} is a normal answer. Pick at most 3.",
+    ...(proposed.length ? [`- Keyword rules proposed ${proposed.join(", ")}. Include them only if they truly fit.`] : []),
+    'Answer with JSON only: {"cues": [{"name": "<exact name from the lists>", "why": "<under 20 words, specific to this moment>"}]}',
     "",
-    "Capabilities:",
-    ...index.slice(0, 150).map(item => `- ${item.name}: ${item.summary}`),
+    "Skills:",
+    ...skills.slice(0, 150).map(line),
+    "",
+    "Tools:",
+    ...tools.slice(0, 150).map(line),
     "",
     `Already used since the user's latest message: ${[...recent.used].join(", ") || "nothing"}`,
-    "Conversation (latest last):",
-    recent.text.slice(-4000),
+    "Latest user message:",
+    recent.user.slice(0, 3000) || "(none)",
+    "",
+    "Recent conversation (latest last):",
+    recent.text.slice(-3000),
   ].join("\n")
 }
 
-export function parseModelCues(text: string, index: readonly Capability[]): Cue[] {
+export function parseModelCues(text: string, index: readonly Capability[]): Cue[] | undefined {
   const start = text.indexOf("{"), end = text.lastIndexOf("}")
-  if (start < 0 || end <= start) return []
+  if (start < 0 || end <= start) return undefined
   let value: { cues?: unknown }
-  try { value = JSON.parse(text.slice(start, end + 1)) } catch { return [] }
+  try { value = JSON.parse(text.slice(start, end + 1)) } catch { return undefined }
+  if (!Array.isArray(value.cues)) return undefined
   const names = new Set(index.map(item => item.name))
-  // Basic tools, and ones with their own reminders (notes), are never cues.
-  const basic = new Set(["read", "edit", "write", "shell", "grep", "glob", "webfetch", "websearch", "question", "save_task_notes", "todowrite"])
-  return (Array.isArray(value.cues) ? value.cues : []).flatMap(item => {
+  return value.cues.flatMap(item => {
     const cue = item as { name?: unknown; why?: unknown }
     let name = typeof cue.name === "string" ? cue.name.trim() : ""
     if (!names.has(name) && names.has(`skill:${name}`)) name = `skill:${name}`
-    if (!names.has(name) || basic.has(name) || typeof cue.why !== "string" || !cue.why.trim()) return []
+    if (!names.has(name) || BASIC.has(name) || typeof cue.why !== "string" || !cue.why.trim()) return []
     return [{ name, why: cue.why.trim().replace(/\s+/g, " ").slice(0, 160), source: "model" as const }]
   }).slice(0, 3)
 }
@@ -252,17 +382,24 @@ export const parseModelRef = (value: string | undefined): ModelRef | undefined =
   return match ? { providerID: match[1]!, id: match[2]! } : undefined
 }
 
+/** How the fast model has been doing (shown in Settings). */
+export interface ModelHealth { readonly model: string; readonly ok: boolean; readonly at: number; readonly error?: string }
+
 interface SessionState {
   /** Which user message the cues and counts belong to. */
   key: string
   shown: Map<string, number>
+  /** The skill cues chosen at this message's first request (later requests never add weaker ones). */
+  skills?: Set<string>
   model?: { cues: Cue[]; key: string; calls: number; at: number }
+  asked: number
   pending?: boolean
   last?: { cues: Cue[]; at: number }
 }
 
-const GLOBAL = Symbol.for("oc-enhance.topofmind.v1")
-const sessions: Map<string, SessionState> = ((globalThis as Record<symbol, unknown>)[GLOBAL] ??= new Map()) as Map<string, SessionState>
+const GLOBAL = Symbol.for("oc-enhance.topofmind.v2")
+const shared = ((globalThis as Record<symbol, unknown>)[GLOBAL] ??= { sessions: new Map(), health: new Map() }) as { sessions: Map<string, SessionState>; health: Map<string, ModelHealth> }
+const sessions = shared.sessions
 
 export interface TopOfMindHost {
   /** Asks the fast model; resolves with its text. */
@@ -270,23 +407,37 @@ export interface TopOfMindHost {
   warn(message: string, error?: unknown): void
 }
 
+/** After a failure the model is left alone this long (a missing model or a used-up quota does not fix itself quickly). */
+const BACKOFF = 10 * 60_000
+/** Model requests per user message: the first, then one every REFRESH tool calls. */
+const MAX_ASKS = 3, REFRESH = 10
+
 export class TopOfMind {
   constructor(private readonly host: TopOfMindHost, private readonly now = () => Date.now()) {}
 
   /**
    * The cues for this request (synchronous apart from reading state; the model, if any, is asked in the background and
-   * its answer is used from the next request on).
+   * its answer is used from the next request on, for the same user message only).
    */
   cues(sessionID: string, index: readonly Capability[], recent: Recent, model?: ModelRef): Cue[] {
     const key = `${recent.user.length}:${recent.user.slice(0, 200)}`
     let state = sessions.get(sessionID)
-    if (!state || state.key !== key) sessions.set(sessionID, state = { key, shown: new Map(), ...(state?.model && { model: state.model }) })
-    if (model) this.#refresh(sessionID, state, index, recent, model, key)
+    if (!state || state.key !== key) sessions.set(sessionID, state = { key, shown: new Map(), asked: 0 })
+    const rules = ruleCues(index, recent)
+    state.skills ??= new Set(rules.filter(cue => cue.name.startsWith("skill:")).map(cue => cue.name))
+    if (model) this.#refresh(sessionID, state, index, recent, model, key, rules)
+    const answer = state.model?.key === key ? state.model : undefined
+    const confirmed = new Set(answer?.cues.map(cue => cue.name))
     const merged = new Map<string, Cue>()
-    for (const cue of ruleCues(index, recent)) merged.set(cue.name, cue)
-    const fromModel = state.model && (state.model.key === key || recent.calls - state.model.calls <= 6) ? state.model.cues : []
-    const allowed = familyFilter(index, recent.user ?? "")
-    for (const cue of fromModel) if (!merged.has(cue.name) && !recent.used.has(cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
+    for (const cue of rules) {
+      if (cue.name.startsWith("skill:") && !state.skills.has(cue.name)) continue
+      const yes = confirmed.has(cue.name)
+      // A candidate needs the model's yes; a skill matched by words alone that the model did not pick is left out.
+      if ((cue.candidate || (answer && cue.matched)) && !yes) continue
+      merged.set(cue.name, yes && (cue.candidate || cue.matched) ? { name: cue.name, why: cue.why, source: "rule", strong: true } : cue)
+    }
+    const allowed = familyFilter(index, unquoted(recent.user ?? ""))
+    for (const cue of answer?.cues ?? []) if (!merged.has(cue.name) && !recent.used.has(cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
     const chosen = [...merged.values()].filter(cue => (state!.shown.get(cue.name) ?? 0) < 2).slice(0, 3)
     for (const cue of chosen) state.shown.set(cue.name, (state.shown.get(cue.name) ?? 0) + 1)
     if (chosen.length) state.last = { cues: chosen, at: this.now() }
@@ -296,14 +447,44 @@ export class TopOfMind {
   /** What the session was last reminded of (for the Pause panel). */
   last(sessionID: string) { return sessions.get(sessionID)?.last }
 
-  #refresh(sessionID: string, state: SessionState, index: readonly Capability[], recent: Recent, model: ModelRef, key: string) {
-    // Ask again for a new user message, or every 6 tool calls; one request at a time per session.
-    if (state.pending || (state.model && state.model.key === key && recent.calls - state.model.calls < 6)) return
+  /** The fast model's last result (for Settings). */
+  health(model: string): ModelHealth | undefined { return shared.health.get(model) }
+
+  /** Asks the model a tiny question now (Settings checks a model when it is chosen) and records the result. */
+  async test(model: ModelRef): Promise<ModelHealth> {
+    const name = `${model.providerID}/${model.id}`
+    try {
+      const text = await this.host.generate(model, 'Reply with JSON only: {"cues": []}')
+      if (!parseModelCues(text, [])) throw new Error(`no JSON answer (${JSON.stringify(text.slice(0, 80))})`)
+      shared.health.set(name, { model: name, ok: true, at: this.now() })
+    } catch (error) {
+      shared.health.set(name, { model: name, ok: false, at: this.now(), error: (error instanceof Error ? error.message : String(error)).slice(0, 300) })
+    }
+    return shared.health.get(name)!
+  }
+
+  #refresh(sessionID: string, state: SessionState, index: readonly Capability[], recent: Recent, model: ModelRef, key: string, rules: readonly Cue[]) {
+    // Ask for a new user message, then again every REFRESH tool calls (at most MAX_ASKS times); one request at a time.
+    if (state.pending || state.asked >= MAX_ASKS) return
+    if (state.model && state.model.key === key && recent.calls - state.model.calls < REFRESH) return
+    const name = `${model.providerID}/${model.id}`
+    const health = shared.health.get(name)
+    if (health && !health.ok && this.now() - health.at < BACKOFF) return
     state.pending = true
+    state.asked++
     const calls = recent.calls
-    void this.host.generate(model, modelPrompt(index, recent))
-      .then(text => { state.model = { cues: parseModelCues(text, index), key, calls, at: this.now() } })
-      .catch(error => { this.host.warn("top-of-mind model failed; using rules only", error); state.model = { cues: [], key, calls, at: this.now() } })
+    void this.host.generate(model, modelPrompt(index, recent, rules.filter(cue => cue.candidate || cue.matched).map(cue => cue.name)))
+      .then(text => {
+        const cues = parseModelCues(text, index)
+        if (!cues) throw new Error(`no JSON answer (${JSON.stringify(text.slice(0, 80))})`)
+        state.model = { cues, key, calls, at: this.now() }
+        shared.health.set(name, { model: name, ok: true, at: this.now() })
+      })
+      .catch(error => {
+        const message = error instanceof Error ? error.message : String(error)
+        if (shared.health.get(name)?.ok !== false) this.host.warn("top-of-mind model failed; using rules only", error)
+        shared.health.set(name, { model: name, ok: false, at: this.now(), error: message.slice(0, 300) })
+      })
       .finally(() => { state.pending = false })
   }
 }

@@ -22,6 +22,7 @@ export const EnhanceRpc = {
     pause: { input: object({ sessionID }, ["sessionID"]), output },
     resume: { input: object({ sessionID, continue: { type: "boolean" } }, ["sessionID"]), output },
     models: { input: object({}), output },
+    testModel: { input: object({}), output },
     cancelReminder: { input: object({ sessionID, id: { type: "string", minLength: 1, maxLength: 100 } }, ["sessionID", "id"]), output },
   },
   events: {},
@@ -46,4 +47,6 @@ export interface StateView {
   readonly search: BackendStatus & { readonly indexBytes: number; readonly engineBytes: number }
   readonly dataDirectory: string
   readonly session?: SessionView
+  /** The top-of-mind model's last answer or failure (none yet: not asked since OpenCode started). */
+  readonly topOfMindModel?: { readonly model: string; readonly ok: boolean; readonly at: number; readonly error?: string }
 }
