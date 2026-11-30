@@ -38,7 +38,7 @@ returns to your tab, which keeps working as before. Everything typed is visible
 in the tab.
 
 Verified with OpenCode Desktop (isolated profile; last checked on 2.2.6, and the plugin's terminal API is
-unchanged in 2.4.2): user input, agent read, agent write in the same tab, user input again afterwards.
+unchanged in 2.4.3): user input, agent read, agent write in the same tab, user input again afterwards.
 
 ## Limits
 
