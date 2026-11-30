@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url"
 import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
-import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
+import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
 import { capabilityIndex, cueText, parseModelRef, recent as recentOf, TopOfMind } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
@@ -92,7 +92,8 @@ export function createPlugin(): Plugin.Plugin {
           if (cached && Date.now() - cached.at < 60_000) return cached.skills
           const raw = await (ctx.skill as unknown as { list(input: unknown): Promise<unknown> }).list({ location: { directory } }).catch(() => [])
           const list = (Array.isArray(raw) ? raw : (raw as { data?: unknown[] })?.data ?? []) as { name?: string; id?: string; description?: string }[]
-          const skills = list.map(skill => ({ name: String(skill.name ?? skill.id ?? ""), ...(skill.description && { description: skill.description }) })).filter(skill => skill.name)
+          // The id, which the skill tool loads and people type ("report"); the display name ("Report") is only a label.
+          const skills = list.map(skill => ({ name: String(skill.id ?? skill.name ?? ""), ...(skill.description && { description: skill.description }) })).filter(skill => skill.name)
           skillCache.set(directory, { at: Date.now(), skills })
           return skills
         }
@@ -115,11 +116,11 @@ export function createPlugin(): Plugin.Plugin {
               input: {
                 type: "object",
                 properties: {
-                  goal: { type: "string", maxLength: 2000, description: "What the user wants, including changes they asked for later" },
-                  progress: { type: "string", maxLength: 2000, description: "What is done so far" },
-                  next: { type: "string", maxLength: 2000, description: "The next concrete step" },
-                  decisions: { type: "array", maxItems: 20, items: { type: "string", maxLength: 300 } },
-                  files: { type: "array", maxItems: 20, items: { type: "string", maxLength: 300 }, description: "Important files, relative to the project" },
+                  goal: { type: "string", maxLength: NOTES_LIMIT.goal, description: "What the user wants, including changes they asked for later" },
+                  progress: { type: "string", maxLength: NOTES_LIMIT.progress, description: "What is done so far" },
+                  next: { type: "string", maxLength: NOTES_LIMIT.next, description: "The next concrete step" },
+                  decisions: { type: "array", maxItems: NOTES_LIMIT.items, items: { type: "string", maxLength: NOTES_LIMIT.item } },
+                  files: { type: "array", maxItems: NOTES_LIMIT.items, items: { type: "string", maxLength: NOTES_LIMIT.item }, description: "Important files, relative to the project" },
                 },
                 required: ["goal"], additionalProperties: false,
               } as never,

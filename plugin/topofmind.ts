@@ -133,7 +133,7 @@ const STOP = new Set(("a about above after again against all also am an and any 
   " load loads skill skills before done doing real real-world agent agents user users" +
   " cli command commands option options flag flags config configuration json yaml toml csv text print output input message messages help error errors debug debugging fix test tests check checks convert time timestamp format formats line lines count sample first second string strings value values list read write create delete update open save call function functions api library libraries version versions install setup example examples simple basic one two three link links").split(" "))
 // Skill names that are everyday words: mentioning them is no sign the user means the skill.
-const EVERYDAY = new Set(["arrow", "rerun", "datasets", "diagrams", "report", "browser", "data", "math", "simulation", "polars"])
+const EVERYDAY = new Set(["arrow", "rerun", "datasets", "diagrams", "report", "data", "math", "simulation", "polars"])
 const stem = (word: string) => word.length > 5 ? word.replace(/(ations?|ated|ates|ate|ating|ions?|ings?|ers?|ed|es|s)$/, "") : word.length > 4 ? word.replace(/s$/, "") : word
 // Everyday words that skill descriptions happen to contain ("gaps", "release", "review", "high"): they add a little to a
 // score but never count as the distinctive evidence a cue needs.
@@ -188,14 +188,14 @@ function namedForUse(text: string, pattern: RegExp): boolean {
  * Skills outside any family are always allowed.
  */
 export function familyFilter(index: readonly Capability[], message: string): (name: string) => boolean {
-  const names = index.filter(item => item.kind === "skill").map(item => item.name.slice("skill:".length))
+  const names = index.filter(item => item.kind === "skill").map(item => item.name.slice("skill:".length).toLowerCase())
   const roots = names.filter(root => !EVERYDAY.has(root) && names.some(other => other.startsWith(`${root}-`)))
   if (roots.length < 2) return () => true
   const lower = message.toLowerCase()
   const named = new Set(roots.filter(root => new RegExp(`(^|[^a-z0-9])${root.replace(/[^a-z0-9]/g, "\\$&")}($|[^a-z0-9])`).test(lower)))
   if (!named.size) return () => true
   return name => {
-    const bare = name.replace(/^skill:/, "")
+    const bare = name.replace(/^skill:/, "").toLowerCase()
     const family = roots.filter(root => bare === root || bare.startsWith(`${root}-`)).sort((a, b) => b.length - a.length)[0]
     return !family || named.has(family)
   }
@@ -238,7 +238,7 @@ export function skillScores(index: readonly Capability[], message: string): { sc
     // word ("arrow", "polars") counts only when the user asks to use it ("with polars", "the arrow skill").
     const full = doc.skill.name.slice("skill:".length)
     const name = full.replace(/[^a-z0-9_-]/gi, "").replace(/[-_]/g, "[- _]?")
-    const pattern = EVERYDAY.has(full)
+    const pattern = EVERYDAY.has(full.toLowerCase())
       ? new RegExp(`(^|[^a-z0-9-])((with|using|use|via|load|in) (the )?${name}\\b(?![.\\w])|${name} skill\\b|skill ${name}\\b)`, "gi")
       : new RegExp(`(^|[^a-z0-9-])${name}(?![a-z0-9-]|\\.[a-z0-9])`, "gi")
     const named = namedForUse(lower, pattern)

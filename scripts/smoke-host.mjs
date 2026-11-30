@@ -55,7 +55,8 @@ const toolsDir = path.join(root, ".local", "test-tools")
 await new ToolEnv({ plugin: "oc-enhance", manifestDir: path.join(pluginPath, "tools"), dir: toolsDir }).ensure(line => console.log(line))
 
 const calls = [
-  { name: "save_task_notes", input: { goal: "Answer travel and budget questions", progress: "Started", next: "Read the documents", files: ["docs/travel.docx"] } },
+  // Progress longer than the old 2,000-character limit: OpenCode checks the tool's input schema before the tool runs.
+  { name: "save_task_notes", input: { goal: "Answer travel and budget questions", progress: `Started. ${"Read the travel policy and the budget sheet; ".repeat(60)}END_OF_LONG_PROGRESS`, next: "Read the documents", files: ["docs/travel.docx"] } },
   { name: "read_document", input: { path: "docs/travel.docx" } },
   { name: "read_document", input: { path: "docs/budget.xlsx", part: "Budget" } },
   { name: "read_document", input: { path: "docs/review.pptx", part: "2" } },
@@ -131,6 +132,7 @@ try {
   // Task notes reach the model in the message at the end of the request (OpenAI-style models get it as a
   // <system-update> user message), never in the system prompt, whose cache must survive a notes save.
   assert.match(lastMessages.at(-1)?.text ?? "", /<system-update>[\s\S]*Goal: Answer travel and budget questions/, "task notes reach the model at the end of the context")
+  assert.match(lastMessages.at(-1)?.text ?? "", /END_OF_LONG_PROGRESS/, "a progress note longer than 2,000 characters is accepted and reaches the model whole")
   assert.doesNotMatch(lastMessages[0]?.text ?? "", /Goal: Answer travel and budget questions/, "task notes stay out of the system prompt")
   const all = toolResults.join("\n")
   assert.match(all, /flight is cancelled overnight/, "Word read")

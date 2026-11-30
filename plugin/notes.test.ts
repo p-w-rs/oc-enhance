@@ -27,6 +27,17 @@ test("notes: validated, shown as text, and the first request is kept until notes
   assert.equal(notesText(await store.get("root")), "Goal: Migrate billing to Postgres\nDone so far: Schema done\nNext: Port queries\nDecisions: Keep UUIDs\nFiles: db/schema.sql")
 })
 
+test("notes limits: progress up to 4,000 characters, list items up to 500, counted in characters as OpenCode counts them", () => {
+  assert.equal(parseNotes({ goal: "g", progress: "x".repeat(4000) }).progress.length, 4000)
+  assert.throws(() => parseNotes({ goal: "g", progress: "x".repeat(4001) }), /progress is longer than 4000/)
+  assert.throws(() => parseNotes({ goal: "g", next: "x".repeat(2001) }), /next is longer than 2000/)
+  assert.equal(parseNotes({ goal: "g", decisions: ["d".repeat(500)], files: ["f".repeat(500)] }).decisions[0]!.length, 500)
+  assert.throws(() => parseNotes({ goal: "g", decisions: ["d".repeat(501)] }), /decisions\[0\] is longer than 500/)
+  assert.equal(parseNotes({ goal: "🙂".repeat(2000) }).goal.length, 4000, "2,000 emoji are 2,000 characters (4,000 UTF-16 units)")
+  assert.equal(parseCheckpoint(`{"goal": "g", "progress": "${"p".repeat(5000)}"}`).progress.length, 4000, "a long checkpoint is cut, not rejected")
+  assert.equal([...parseCheckpoint(`{"goal": "${"🙂".repeat(2500)}"}`).goal].length, 2000, "cut by characters, never inside one")
+})
+
 test("pause: saved first, interrupts the session and its subagents, holds descendants until resume", async () => {
   const h = host()
   const store = new TaskNotes(kv(), h)

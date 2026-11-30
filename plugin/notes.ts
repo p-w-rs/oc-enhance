@@ -35,11 +35,15 @@ export class PausedError extends Error {
   constructor() { super("Paused by the user. Nothing runs until the user resumes this session (Resume, /resume, or a new message).") }
 }
 
-const LIMIT = { text: 2000, item: 300, items: 20 }
+// Characters (code points, as OpenCode's own check of the tool input counts them). Progress gets the most room: on long
+// tasks it is the field that outgrows 2,000 characters, and a rejected save made agents cut it to less than half.
+export const LIMIT = { goal: 2000, progress: 4000, next: 2000, item: 500, items: 20 }
+const length = (text: string) => [...text].length
+const clip = (text: string, max: number) => length(text) > max ? [...text].slice(0, max).join("") : text
 const clean = (value: unknown, max: number, name: string): string => {
   if (typeof value !== "string") throw new Error(`${name} must be text`)
   const text = value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim()
-  if (text.length > max) throw new Error(`${name} is longer than ${max} characters; summarize it`)
+  if (length(text) > max) throw new Error(`${name} is longer than ${max} characters; summarize it`)
   return text
 }
 const list = (value: unknown, name: string): string[] => {
@@ -51,7 +55,7 @@ const list = (value: unknown, name: string): string[] => {
 export function parseNotes(input: unknown): Notes {
   const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
   const notes = {
-    goal: clean(value.goal, LIMIT.text, "goal"), progress: clean(value.progress ?? "", LIMIT.text, "progress"), next: clean(value.next ?? "", LIMIT.text, "next"),
+    goal: clean(value.goal, LIMIT.goal, "goal"), progress: clean(value.progress ?? "", LIMIT.progress, "progress"), next: clean(value.next ?? "", LIMIT.next, "next"),
     decisions: list(value.decisions, "decisions"), files: list(value.files, "files"),
   }
   if (!notes.goal) throw new Error("goal is required")
@@ -305,7 +309,7 @@ export function checkpointPrompt(paused: SessionNotes["paused"], current?: strin
     paused?.interrupted.length ? `The pause interrupted: ${paused.interrupted.join("; ")}. These may be incomplete.` : "",
     paused?.background?.length ? `The pause stopped these background commands: ${paused.background.join("; ")}.` : "",
     'Reply with only a JSON object: {"goal": "...", "progress": "...", "next": "...", "decisions": ["..."], "files": ["..."]}.',
-    "goal: what the user wants, including later changes. progress: what is done and verified, and what was in progress and may be incomplete. next: the exact next step. decisions: key choices made. files: important files. Each text under 1500 characters; no secrets; no other text.",
+    "goal: what the user wants, including later changes. progress: what is done and verified, and what was in progress and may be incomplete. next: the exact next step. decisions: key choices made. files: important files. Keep goal and next under 1500 characters each and progress under 3500; no secrets; no other text.",
   ].filter(Boolean).join("\n")
 }
 
@@ -314,9 +318,9 @@ export function parseCheckpoint(text: string): Notes {
   const start = text.indexOf("{"), end = text.lastIndexOf("}")
   if (start < 0 || end <= start) throw new Error("checkpoint reply has no JSON object")
   const value = JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>
-  const cut = (item: unknown, max: number) => typeof item === "string" ? item.slice(0, max) : item
+  const cut = (item: unknown, max: number) => typeof item === "string" ? clip(item, max) : item
   const items = (item: unknown) => Array.isArray(item) ? item.slice(0, LIMIT.items).map(entry => cut(String(entry), LIMIT.item)) : undefined
-  return parseNotes({ goal: cut(value.goal, LIMIT.text), progress: cut(value.progress ?? "", LIMIT.text), next: cut(value.next ?? "", LIMIT.text), decisions: items(value.decisions), files: items(value.files) })
+  return parseNotes({ goal: cut(value.goal, LIMIT.goal), progress: cut(value.progress ?? "", LIMIT.progress), next: cut(value.next ?? "", LIMIT.next), decisions: items(value.decisions), files: items(value.files) })
 }
 
 /** A nudge when a task has no (or stale) notes, or the context was just compacted; undefined when notes are fine. */

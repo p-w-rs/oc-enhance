@@ -20,7 +20,7 @@ type Tool = { name: string; execute: (input: unknown, context: unknown) => Promi
 const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
 before(async () => { await new ToolEnv({ plugin: "oc-enhance", manifestDir: fileURLToPath(new URL("../tools/", import.meta.url)), dir: TOOLS_DIR }).ensure(line => console.log(line)) })
 
-async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string } = {}) {
+async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string; skills?: { id: string; name: string; description: string }[] } = {}) {
   const data = await scratch()
   const project = await scratch()
   const transforms: ((editor: any) => void)[] = []
@@ -89,6 +89,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
     skill: {
       transform: async (callback: any) => { skillTransforms.push(callback); rebuildSkills(); return { dispose: async () => {} } },
       reload: async () => rebuildSkills(),
+      list: async () => options.skills ?? [],
     },
     command: { transform: async (callback: any) => { callback({ add: (c: any) => commands.set(c.name, c.execute) }); return { dispose: async () => {} } } },
     rpc: { register: async (definition: { id: string }, handlers: any) => { if (definition.id === "oc-enhance.admin") rpc = handlers; return { dispose: async () => {}, events: { emit: async () => {} } } } },
@@ -119,6 +120,8 @@ test("all features on by default: tools and guidance; turning features off remov
   const h = await host()
   assert.deepEqual([...h.tools.keys()].sort(), ["read_document", "reminder", "save_task_notes", "search_project", "task_handoff", "terminal_list", "terminal_open", "terminal_read", "terminal_write"])
   assert.deepEqual(h.skills, [], "Pixi know-how moved to oc-pixi")
+  const notesInput = (h.tools.get("save_task_notes") as unknown as { input: { properties: Record<string, { maxLength?: number; items?: { maxLength?: number } }> } }).input.properties
+  assert.deepEqual([notesInput.goal!.maxLength, notesInput.progress!.maxLength, notesInput.next!.maxLength, notesInput.decisions!.items!.maxLength, notesInput.files!.items!.maxLength], [2000, 4000, 2000, 500, 500], "OpenCode checks these limits before the tool runs")
   const system = await h.context()
   assert.match(system, /Task notes \(oc-enhance\)/)
   assert.doesNotMatch(system, /Pixi/)
@@ -333,6 +336,21 @@ test("top of mind: a cue in the context tail for the moment; off in settings rem
   await h.cleanup()
 })
 
+test("top of mind matches skills by id: a display name (Report) is only a label", async () => {
+  const h = await host({ skills: [
+    { id: "report", name: "Report", description: "Use when the user wants to report an opencode issue or bug. Collect diagnostics and publish the issue." },
+    { id: "gnuplot", name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots." },
+  ] })
+  let n = 0
+  const tail = async (text: string) => {
+    const input = { sessionID: `sk${++n}`, system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text }] }] as any[], tools: { skill: { description: "Load a skill." }, read: { description: "Read a file." } } }
+    await h.run("session.context", input)
+    return input.messages.length > 1 ? JSON.stringify(input.messages.at(-1)) : ""
+  }
+  assert.doesNotMatch(await tail("Fit the model and report the condition effect with a confidence interval."), /report/i, "an everyday word, not a request for the report skill")
+  assert.match(await tail("Use the report skill to file this bug"), /- report: Use when the user wants to report/, "named by its id, and the cue gives the id to load")
+  await h.cleanup()
+})
 test("notes: only goal is required; a failing save does not trigger a reminder loop; reminders are spaced", async () => {
   const h = await host()
   assert.match(await h.call("save_task_notes", { goal: "Just a goal" }, "q"), /saved/)

@@ -47,7 +47,8 @@ system-wide.
 - Agents call `save_task_notes` when they start multi-step work and after milestones. Until they do, the user's first
   request is kept as the goal. The notes go into the model's context on every request, so after a pause, a restart, a
   compaction or a long break the agent knows what it was doing. The agent is reminded to save them when a task reaches
-  4 tool calls without notes, when they fall 12 calls behind, and right after the context is compacted.
+  4 tool calls without notes, when they fall 12 calls behind, and right after the context is compacted. The goal
+  and the next step hold up to 2,000 characters each, progress up to 4,000, and each decision or file up to 500.
 - Notes, reminders to save them and top-of-mind cues go in one message at the end of the context, never into the
   system prompt or the stored conversation. The provider's cache of the conversation therefore stays valid when the
   notes change. Until 1.5.6 the notes sat in the system prompt, and each save made the provider re-read and re-cache
@@ -99,10 +100,12 @@ the context. Cues follow these rules:
 How well this works, measured on the maintainer's real conversations (1,064 messages; random samples labelled blind):
 
 - 1.5.6 showed cues on 45% of messages, and about 3 in 10 fit (precision 0.28, 95% CI 0.17–0.42).
-- 1.6.0's rules show cues on 11% of messages, and 8 in 10 fit (0.80, 95% CI 0.67–0.89).
-- Cues matter most to weaker models. In a paired test with a free fast model on 12 tasks that need a skill, it
-  loaded the right skill 12 times with 1.5.6's cues and 5 times without; it also loaded the wrong extra skills those
-  cues suggested, which 1.6.0 no longer suggests.
+- 1.6's rules show cues on about 11% of messages, and 8 in 10 fit (0.80, 95% CI 0.67–0.89).
+- With Claude Haiku 5.5 as the fast model: of the word matches it was asked about, the 5 it confirmed all fit and 38 of
+  the 41 it dropped did not; 29 of the 36 cues it added on its own fit.
+- Cues matter most to weaker models. On 12 tasks that need a skill, a free, weaker model as the agent loaded the right
+  skill 12 times with 1.5.6's cues and 5 times without, but also loaded wrong extra skills those cues suggested.
+  Claude Haiku 5.5 as the agent: 12 of 12 with 1.6's cues and 8 without, with no wrong skills loaded.
 
 ## Documents
 
