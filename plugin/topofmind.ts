@@ -108,7 +108,9 @@ const READING = /\b(read|reads|reading|summari[sz]e|summary|open|look (at|throug
 // Not "where are we at" or "where is it" (status questions).
 const CODE_SEARCH = /\b(where (is|are) (the |our |this |that |a )?[\w .()-]{2,60}? (implemented|defined|declared|handled|configured|computed|parsed|stored|called|created|initiali[sz]ed|registered|loaded|validated|built|wired|set up)\b|where (in|inside) (this|the|our) (project|repo|repository|codebase|code)\b|where do(es)? (we|it|the code|this project|the app) (handle|implement|define|set up|compute|parse|store|call|create|load|validate|check|configure|register)\b|which (file|module|function|class|method|component)s? (defines?|implements?|handles?|contains?|sets? up|calls?|creates?|parses?|registers?)\b|find (the code (that|for|which|where)|where (we|it|the code)|all (the )?(places|uses|usages|callers|references) (of|to|for))\b|look for the code\b|how does .{3,60} work in (this|the|our) (project|repo|codebase|code)\b)/i
 const RULES: readonly Rule[] = [
-  { name: "read_document", when: recent => { const text = requestText(recent.user); return (DOCUMENT.test(text) && READING.test(text)) || /\.(docx|xlsx|pptx)\b/i.test(recent.activity.slice(-1500)) }, why: "read Word, Excel, PowerPoint or PDF files as text (the read tool cannot open Office files)" },
+  // The user asks to read a document, or the agent just tried the plain read tool on an Office file (not: a file name
+  // that merely appears in code or a listing).
+  { name: "read_document", when: recent => { const text = requestText(recent.user); return (DOCUMENT.test(text) && READING.test(text)) || /\[called read \{[^\]\n]*\.(docx|xlsx|pptx)\b/i.test(recent.activity.slice(-1500)) }, why: "read Word, Excel, PowerPoint or PDF files as text (the read tool cannot open Office files)" },
   {
     name: "reminder",
     when: recent => { const text = requestText(recent.user); return REMIND.some(pattern => pattern.test(text)) },

@@ -67,7 +67,7 @@ const calls = [
 ]
 const toolResults = []
 const systems = []
-let modelRequests = 0, toolNames = []
+let modelRequests = 0, toolNames = [], lastMessages = []
 const server = createServer(async (req, res) => {
   const chunks = []
   for await (const part of req) chunks.push(part)
@@ -78,6 +78,7 @@ const server = createServer(async (req, res) => {
     modelRequests++
     toolNames = body.tools.map(tool => tool.function?.name)
     systems.push((body.messages ?? []).filter(message => message.role === "system").map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content)).join("\n"))
+    lastMessages = (body.messages ?? []).map(message => ({ role: message.role, text: typeof message.content === "string" ? message.content : JSON.stringify(message.content ?? "") }))
     toolResults.length = 0
     for (const message of body.messages ?? []) if (message.role === "tool") toolResults.push(typeof message.content === "string" ? message.content : JSON.stringify(message.content))
   }
@@ -127,7 +128,10 @@ try {
   for (const name of ["save_task_notes", "task_handoff", "read_document", "search_project", "reminder", "terminal_list", "terminal_write"]) assert.ok(toolNames.includes(name), `${name} offered`)
   assert.match(systems.at(-1), /Reminders \(oc-enhance\)/)
   assert.doesNotMatch(systems.at(-1), /Python only through Pixi/, "Pixi know-how lives in oc-pixi")
-  assert.match(systems.at(-1), /Goal: Answer travel and budget questions/, "task notes reach the model")
+  // Task notes reach the model in the message at the end of the request (OpenAI-style models get it as a
+  // <system-update> user message), never in the system prompt, whose cache must survive a notes save.
+  assert.match(lastMessages.at(-1)?.text ?? "", /<system-update>[\s\S]*Goal: Answer travel and budget questions/, "task notes reach the model at the end of the context")
+  assert.doesNotMatch(lastMessages[0]?.text ?? "", /Goal: Answer travel and budget questions/, "task notes stay out of the system prompt")
   const all = toolResults.join("\n")
   assert.match(all, /flight is cancelled overnight/, "Word read")
   assert.match(all, /Laptop\\t1499|Laptop\t1499/, "Excel read")

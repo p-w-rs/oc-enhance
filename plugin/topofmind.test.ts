@@ -38,6 +38,8 @@ test("rules fire for the moments they describe and not otherwise", () => {
   const names = (text: string, extra: unknown[] = []) => ruleCues(index, recent([user(text), ...extra])).map(cue => cue.name)
   assert.deepEqual(names("Summarize docs/requirements.docx for me"), ["read_document"])
   assert.deepEqual(names("Upload report.pdf to the shared folder"), [], "a document named without reading it")
+  assert.deepEqual(names("Fix the smoke test", [call("read", { path: "docs/travel.docx" })]), ["read_document"], "the agent tried the plain read tool on a Word file")
+  assert.deepEqual(names("Fix the smoke test", [call("read", { path: "scripts/smoke.mjs" }), { role: "tool", content: [{ type: "tool-result", result: "files: ['docs/travel.docx']" }] }]), [], "a file name in code or output is not a document to read")
   assert.deepEqual(names("Training takes about 40 minutes, check back on it"), ["reminder"])
   assert.deepEqual(names("We can look at that later"), [], "'later' alone is not a timer")
   assert.deepEqual(names("Quote the ASA statement and give a citation"), ["library_search"])
