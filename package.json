@@ -1,6 +1,6 @@
 {
   "name": "oc-enhance",
-  "version": "1.6.2",
+  "version": "1.7.0",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -15,7 +15,8 @@
   },
   "exports": {
     ".": "./plugin/index.ts",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./tui": "./plugin/tui.tsx"
   },
   "files": [
     "plugin/*.ts",

@@ -15,6 +15,12 @@ macOS and Linux; the current OpenCode (2.4.3) and Pixi.
 
 Since 1.4.0, Pixi know-how is its own plugin, [oc-pixi](https://github.com/p-w-rs/oc-pixi), so you can install it or leave it out.
 
+## In the terminal
+
+The OpenCode TUI has the same view: type `/enhance` (or pick it in the command palette,
+Ctrl-P). It shows each feature's switch, the top-of-mind model (choose and test it), the project search engine (download or remove it) and its indexes. Secrets are typed into a masked field and go straight to the plugin,
+as in the desktop app; the agent only learns that they are set. The desktop app is unchanged.
+
 ## Install
 
 Requires the current [OpenCode](https://opencode.ai) (2.4.3; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
