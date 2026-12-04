@@ -52,7 +52,9 @@ system-wide.
 - Notes, reminders to save them and top-of-mind cues go in one message at the end of the context, never into the
   system prompt or the stored conversation. The provider's cache of the conversation therefore stays valid when the
   notes change. Until 1.5.6 the notes sat in the system prompt, and each save made the provider re-read and re-cache
-  the whole conversation (in long sessions, about 40% of all cache writes).
+  the whole conversation (in long sessions, about 40% of all cache writes). The cache breakpoint in front of that
+  message has the lifetime set for the model (`settings.cache.ttl`), like OpenCode's own breakpoints, and OpenCode's
+  keep-alive (`warming`) and compaction requests get the same system prompt as the agent's, so they reuse the cache.
 - **Pause** (above the message box, `/pause`, or ⌘⇧P) interrupts the session and its subagents and holds them: no new
   tool calls or model requests until you **Resume** (the same button, `/resume`, or ⌘⇧P again) or send a new message. The
   running command and the background commands the agent started are stopped; the pause survives an app restart.

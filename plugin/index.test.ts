@@ -20,7 +20,7 @@ type Tool = { name: string; execute: (input: unknown, context: unknown) => Promi
 const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
 before(async () => { await new ToolEnv({ plugin: "oc-enhance", manifestDir: fileURLToPath(new URL("../tools/", import.meta.url)), dir: TOOLS_DIR }).ensure(line => console.log(line)) })
 
-async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string; skills?: { id: string; name: string; description: string }[] } = {}) {
+async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string; skills?: { id: string; name: string; description: string }[]; models?: () => unknown[] } = {}) {
   const data = await scratch()
   const project = await scratch()
   const transforms: ((editor: any) => void)[] = []
@@ -93,6 +93,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
     },
     command: { transform: async (callback: any) => { callback({ add: (c: any) => commands.set(c.name, c.execute) }); return { dispose: async () => {} } } },
     rpc: { register: async (definition: { id: string }, handlers: any) => { if (definition.id === "oc-enhance.admin") rpc = handlers; return { dispose: async () => {}, events: { emit: async () => {} } } } },
+    model: { list: async () => ({ data: options.models?.() ?? [] }) },
   }
   const cleanup = await createPlugin().setup(ctx as unknown as Plugin.Context) as () => Promise<void>
   let n = 0
@@ -189,6 +190,48 @@ test("the tail message pins the provider cache to the last stored message (not f
   const gemini = { ...input, model: { providerID: "openrouter", id: "google/gemini-3-pro" }, messages: conversation() as any[] }
   await h.run("session.context", gemini)
   assert.equal(gemini.messages[2].content[0].cache, undefined, "Gemini writes a cache entry per breakpoint: no pin")
+  await h.cleanup()
+})
+
+test("the pin carries the cache lifetime configured for the model, read at each request", async () => {
+  let ttl: string | undefined = "1h"
+  const h = await host({ models: () => [{ providerID: "anthropic", id: "claude-sonnet-5-5", settings: ttl ? { cache: { ttl } } : {} }] })
+  await h.call("save_task_notes", { goal: "Keep the cache for an hour" }, "c")
+  const request = () => ({ sessionID: "c", model: { providerID: "anthropic", id: "claude-sonnet-5-5" }, system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "Go" }] }] as any[], tools: { save_task_notes: {} } })
+  const pinned = async () => { const input = request(); await h.run("session.context", input); return input.messages[0].content[0].cache }
+  assert.deepEqual(await pinned(), { type: "ephemeral", ttl: "1h" }, "the same lifetime as OpenCode's own breakpoints")
+  ttl = undefined
+  assert.deepEqual(await pinned(), { type: "ephemeral" }, "a removed setting applies to the next request")
+  const quiet = await host({ models: () => [{ providerID: "anthropic", id: "claude-sonnet-5-5", settings: { cache: { ttl: "1h" } } }] })
+  const input = { ...request(), sessionID: "quiet", tools: {} }
+  await quiet.run("session.context", input)
+  assert.equal(input.messages.length, 1, "nothing to add: no tail and no pin")
+  assert.equal(input.messages[0].content[0].cache, undefined)
+  await h.cleanup(); await quiet.cleanup()
+})
+
+test("keep-alive, compaction and other generate requests get the same guides as the agent's requests, never the tail", async () => {
+  const h = await host()
+  await h.call("save_task_notes", { goal: "Warm the cache" }, "w")
+  const tools = Object.fromEntries([...h.tools.keys()].map(name => [name, {}]))
+  const agent = { sessionID: "w", system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "Go" }] }] as any[], tools }
+  await h.run("session.context", agent)
+  for (const kind of ["session.generate", "session.compaction"]) {
+    const input = { sessionID: "w", system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "Reply with exactly: OK" }] }] as any[], tools }
+    await h.run(kind, input)
+    assert.deepEqual(input.system, agent.system, `${kind}: same system prompt, so the provider's cache is reused`)
+    assert.equal(input.messages.length, 1, `${kind}: no tail`)
+  }
+  assert.equal(agent.system.length, 2)
+  await h.rpc().pause({ sessionID: "w" })
+  await assert.rejects(h.context("w"), /Paused by the user/)
+  const keepAlive = { sessionID: "w", system: [] as any[], messages: [] as any[], tools }
+  await h.run("session.generate", keepAlive)
+  assert.deepEqual(keepAlive.system, agent.system, "a keep-alive does no work: it passes while paused, keeping the cache for Resume")
+  await h.rpc().update({ reminders: false })
+  const off = { sessionID: "x", system: [] as any[], messages: [] as any[], tools }
+  await h.run("session.generate", off)
+  assert.deepEqual(off.system.map(part => part.text.slice(0, 26)), ["Task notes (oc-enhance): f"])
   await h.cleanup()
 })
 

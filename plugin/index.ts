@@ -12,7 +12,7 @@ import { dueText, localTime, reminderText, Reminders, type ReminderStorage } fro
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex } from "./search.js"
 import { dataDirectory, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
-import { appendTail } from "./tail.js"
+import { appendTail, lifetimes, type ModelRef } from "./tail.js"
 import { installTerminals } from "./terminal-tools.js"
 import { ToolEnv } from "./toolenv.js"
 
@@ -313,11 +313,20 @@ export function createPlugin(): Plugin.Plugin {
             if (typeof prompt.text === "string") await notes.remember(input.sessionID, prompt.text)
           } catch (error) { warn("could not update task notes", error) }
         }))
-        registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID) }))
+        // The system prompt gets only text that never changes (the guides); whatever changes goes in the tail message at
+        // the end, so the provider's cache of the conversation stays valid from request to request. Keep-alive requests
+        // (OpenCode's warming), compaction and other generate requests reuse that cache only with the same system prompt,
+        // so they get the same guides, in the same order, but no tail and no pause gate (a keep-alive does no work).
+        const guides = (input: { system?: unknown[]; tools?: Record<string, unknown> }, current = settings.current()) => {
+          if (!Array.isArray(input.system)) return
+          if (current.notes && (!input.tools || "save_task_notes" in input.tools)) input.system.push({ type: "text", text: NOTES_GUIDE })
+          if (current.reminders && (!input.tools || "reminder" in input.tools)) input.system.push({ type: "text", text: REMINDER_GUIDE })
+        }
+        const lifetimeOf = lifetimes(() => (ctx.model as unknown as { list(input: unknown): Promise<unknown> }).list({ types: ["chat"] }))
+        registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID); guides(input) }))
+        registrations.push(await ctx.session.hook("generate", async input => { guides(input) }))
         registrations.push(await ctx.session.hook("context", async input => {
           const current = settings.current()
-          // The system prompt gets only text that never changes; whatever changes goes in the tail message at the end,
-          // so the provider's cache of the conversation stays valid from request to request.
           const tail: string[] = []
           let checkpointRequest = false
           if (current.notes) {
@@ -326,8 +335,10 @@ export function createPlugin(): Plugin.Plugin {
             checkpointRequest = checkpointing.has(input.sessionID) && isCheckpointRequest(input.messages)
             // While paused, only the pause checkpoint's own request (no tools; its prompt is the last message) may run.
             if (paused && !checkpointRequest) throw new PausedError()
+          }
+          guides(input, current)
+          if (current.notes) {
             if (!input.tools || "save_task_notes" in input.tools) {
-              input.system.push({ type: "text", text: NOTES_GUIDE } as never)
               try {
                 const entry = await notes.get(input.sessionID)
                 const saved = notesText(entry)
@@ -346,8 +357,10 @@ export function createPlugin(): Plugin.Plugin {
               if (cues.length) tail.push(cueText(cues))
             } catch (error) { warn("top of mind skipped", error) }
           }
-          if (current.reminders && (!input.tools || "reminder" in input.tools)) input.system.push({ type: "text", text: REMINDER_GUIDE } as never)
-          if (!checkpointRequest) appendTail(input.messages as unknown[], tail, (input as { model?: { id?: string } }).model?.id)
+          if (!checkpointRequest && tail.length) {
+            const model = (input as { model?: ModelRef }).model
+            appendTail(input.messages as unknown[], tail, model?.id, await lifetimeOf(model))
+          }
         }))
 
         // Sessions writing their pause checkpoint: their model request may pass the pause gate (it has no tools).
