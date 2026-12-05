@@ -281,8 +281,8 @@ test("background shells: Pause stops the ones still running; a shell that exited
   const first = spawn("/bin/sh", ["-c", running], { stdio: "ignore" })
   const second = spawn("/bin/sh", ["-c", exited], { stdio: "ignore" })
   try {
-    // Tool results as OpenCode 2.4.2 and 2.4.3 report a command moved to the background, and one that finished.
-    const background = (id: string) => ({ output: { shellID: id, exitCode: null, outputPath: `/tmp/opencode/shell/${id}.out`, pid: 4321, wallTimeSeconds: 0.003, output: `Command moved to the background (shell ID: ${id}).` }, content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).` }] })
+    // Tool results as OpenCode 2.4.5 reports a command moved to the background, and one that finished.
+    const background = (id: string) => ({ output: { shellID: id, exitCode: null, fullOutputPath: `/tmp/opencode/shell/${id}.out`, pid: 4321, wallTimeSeconds: 0.003, output: `Command moved to the background (shell ID: ${id}).` }, content: [{ type: "text", text: `Command moved to the background (shell ID: ${id}).` }] })
     await h.run("tool.execute.after", { sessionID: "sub", id: "b1", tool: "shell", input: { command: running }, status: "completed", result: background("sh_21fb39a190016qK30V9qm4av01") })
     await h.run("tool.execute.after", { sessionID: "sub", id: "b2", tool: "shell", input: { command: exited }, status: "completed", result: background("sh_21fb39a190016qK30V9qm4av02") })
     await h.run("tool.execute.after", { sessionID: "sub", id: "b3", tool: "shell", input: { command: "echo done" }, status: "completed", result: { output: { exitCode: 0, wallTimeSeconds: 0.01, output: "done\n" }, content: [{ type: "text", text: "done\n" }] } })

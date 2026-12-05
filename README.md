@@ -2,7 +2,7 @@
 
 Small additions that make OpenCode agents more capable, without changing how OpenCode itself works. OpenCode's own
 tools are never replaced, blocked or slowed down; each feature can be turned off in **Settings → Enhance**.
-macOS and Linux; the current OpenCode (2.4.3) and Pixi.
+macOS and Linux; the current OpenCode (2.4.5) and Pixi.
 
 | Feature | What it adds |
 |---|---|
@@ -23,7 +23,7 @@ as in the desktop app; the agent only learns that they are set. The desktop app 
 
 ## Install
 
-Requires the current [OpenCode](https://opencode.ai) (2.4.3; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
+Requires the current [OpenCode](https://opencode.ai) (2.4.5; CLI or Desktop) and [Pixi](https://pixi.sh); macOS or Linux.
 
 ```sh
 pixi exec git clone https://github.com/p-w-rs/oc-enhance.git && cd oc-enhance   # git from conda-forge
