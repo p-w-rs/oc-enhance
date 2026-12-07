@@ -1,12 +1,12 @@
 {
   "name": "oc-enhance",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "oc-enhance",
-      "version": "1.7.1",
+      "version": "1.8.0",
       "license": "UNLICENSED",
       "os": [
         "darwin",

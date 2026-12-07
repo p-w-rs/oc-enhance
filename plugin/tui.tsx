@@ -1,7 +1,7 @@
 // oc-enhance in the OpenCode TUI: /enhance opens what Settings > Enhance shows in OpenCode Desktop:
 // the features, the top-of-mind model, the project search engine and its indexes.
 import { define, settingItems, type Admin } from "./tui-admin.js"
-import { EnhanceRpc, type StateView } from "./rpc.js"
+import { EnhanceRpc, parsePatterns, type StateView } from "./rpc.js"
 
 const LABELS: Record<string, string> = {
   notes: "Task notes, Pause and Resume",
@@ -20,7 +20,7 @@ export default define<StateView>({
   description: "Task notes, reminders, top of mind, documents, project search: settings",
   rpc: EnhanceRpc,
   menu: (state, admin) => [
-    ...settingItems(admin, state.settings, LABELS, ["topOfMindModel", "terminalWrite"]),
+    ...settingItems(admin, state.settings, LABELS, ["topOfMindModel", "autoLoadSkills", "terminalWrite"]),
     {
       title: `Fast model for top of mind: ${state.settings.topOfMindModel || "none (rules only)"}`, category: "Top of mind",
       ...(state.topOfMindModel?.ok === false && { description: `not working: ${state.topOfMindModel.error ?? "?"}` }),
@@ -46,6 +46,15 @@ export default define<StateView>({
         if (next?.topOfMindModel) a.toast(next.topOfMindModel.ok ? "It answers" : `Failed: ${next.topOfMindModel.error}`, next.topOfMindModel.ok ? "success" : "error")
       },
     }] : []),
+    {
+      title: `Load hinted skills itself for: ${state.settings.autoLoadSkills.join(", ") || "no model (hints only)"}`, category: "Top of mind",
+      description: "models whose agents tend to skip a hint, e.g. local/* or *nemotron*",
+      run: async (a: Admin) => {
+        const text = await a.prompt("Models that get the hinted skill loaded with the message", { description: "Patterns, comma-separated (* matches anything); empty for hints only", placeholder: "local/*, *nemotron*", value: state.settings.autoLoadSkills.join(", ") })
+        if (text === undefined) return
+        await a.try("update", { autoLoadSkills: parsePatterns(text) }, "Saved")
+      },
+    },
     ...(state.search.supported ? [state.search.installing
       ? { title: `Meaning-based search: ${state.search.installing.step} (${state.search.installing.done + 1}/${state.search.installing.total})…`, category: "Project search", disabled: true, run: () => undefined }
       : state.search.installed

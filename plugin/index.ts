@@ -7,11 +7,11 @@ import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
-import { capabilityIndex, cueText, parseModelRef, recent as recentOf, TopOfMind } from "./topofmind.js"
+import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, storedSkills, TopOfMind } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex } from "./search.js"
-import { dataDirectory, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
+import { dataDirectory, matchesModel, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
 import { appendTail, lifetimes, type ModelRef } from "./tail.js"
 import { installTerminals } from "./terminal-tools.js"
 import { ToolEnv } from "./toolenv.js"
@@ -43,6 +43,7 @@ const REMINDER_GUIDE = "Reminders (oc-enhance): when you say you will check on s
 const warn = (message: string, error?: unknown) => console.warn(`[${PLUGIN_ID}] ${message}${error ? `: ${error instanceof Error ? error.message : String(error)}` : ""}`)
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
 const blocked = (error: unknown) => record(error) && (error.name === "Permission.BlockedError" || (record(error.error) && error.error._tag === "Permission.BlockedError"))
+const modelName = (model: unknown) => record(model) && typeof model.providerID === "string" && typeof model.id === "string" ? `${model.providerID}/${model.id}` : undefined
 
 export function createPlugin(): Plugin.Plugin {
   return ({
@@ -86,8 +87,8 @@ export function createPlugin(): Plugin.Plugin {
           warn,
         })
         const skillCache = new Map<string, { at: number; skills: { name: string; description?: string }[] }>()
-        const skillsFor = async (sessionID: string) => {
-          const directory = (await ctx.session.get({ sessionID: sessionID as never })).location.directory as string
+        const skillsFor = async (sessionID: string) => skillsIn((await ctx.session.get({ sessionID: sessionID as never })).location.directory as string)
+        const skillsIn = async (directory: string) => {
           const cached = skillCache.get(directory)
           if (cached && Date.now() - cached.at < 60_000) return cached.skills
           const raw = await (ctx.skill as unknown as { list(input: unknown): Promise<unknown> }).list({ location: { directory } }).catch(() => [])
@@ -96,6 +97,27 @@ export function createPlugin(): Plugin.Plugin {
           const skills = list.map(skill => ({ name: String(skill.id ?? skill.name ?? ""), ...(skill.description && { description: skill.description }) })).filter(skill => skill.name)
           skillCache.set(directory, { at: Date.now(), skills })
           return skills
+        }
+        // Loading hinted skills with the message (Settings → Top of mind): the prompt hook sees only the new message,
+        // so it uses what the context hook last saw of the session (its tools, its model, the skills it has loaded).
+        type Seen = { readonly tools?: Record<string, { description?: string }>; readonly model?: string; readonly loaded?: ReadonlySet<string> }
+        const seen = new Map<string, Seen>()
+        let latest: Seen = {}
+        const remember = (sessionID: string, entry: Seen) => {
+          seen.delete(sessionID)
+          seen.set(sessionID, entry)
+          if (seen.size > 500) seen.delete(seen.keys().next().value!)
+          latest = entry
+        }
+        // Skills loaded with messages, per session: those of the latest message, and every one until a compaction.
+        const attached = new Map<string, { key: string; skills: ReadonlySet<string>; ever: ReadonlySet<string> }>()
+        let registry: { at: number; tools?: Record<string, { description?: string }> } | undefined
+        const registeredTools = async () => {
+          if (registry && Date.now() - registry.at < 60_000) return registry.tools
+          const list = (ctx.tool as unknown as { list?: () => Promise<readonly { id: string; description?: string }[]> }).list
+          const tools = typeof list === "function" ? Object.fromEntries((await list.call(ctx.tool).catch(() => [])).map(tool => [tool.id, { ...(tool.description && { description: tool.description }) }])) : undefined
+          registry = { at: Date.now(), ...(tools && { tools }) }
+          return tools
         }
 
         const directory = async (context: ToolContext) => (await ctx.session.get({ sessionID: context.sessionID })).location.directory as string
@@ -313,6 +335,43 @@ export function createPlugin(): Plugin.Plugin {
             if (typeof prompt.text === "string") await notes.remember(input.sessionID, prompt.text)
           } catch (error) { warn("could not update task notes", error) }
         }))
+        // For the models chosen in Settings, a skill the message's first request would strongly hint at is loaded
+        // with the message, as if the user had mentioned it: small models often skip the hint. At most two per
+        // message, never one the session has loaded before, and not for a session known to lack the skill tool.
+        registrations.push(await ctx.session.hook("prompt", async input => {
+          const current = settings.current()
+          if (!current.topOfMind || !current.autoLoadSkills.length) return
+          const meta = (input as { metadata?: unknown }).metadata
+          if ((record(meta) && meta.automation) || /^msg_aut_/.test(String(input.messageID ?? ""))) return
+          try {
+            const prompt = input.prompt as { text?: unknown; skills?: { id: string }[] }
+            const text = typeof prompt.text === "string" ? prompt.text : ""
+            const user = recentOf([{ role: "user", content: text }]).user
+            if (!user) return
+            const info = await ctx.session.get({ sessionID: input.sessionID as never }) as unknown as { model?: unknown; location: { directory: string } }
+            const known = seen.get(input.sessionID)
+            const model = modelName(info.model) ?? known?.model ?? latest.model
+            if (!model || !matchesModel(current.autoLoadSkills, model)) return
+            if (known?.tools && !("skill" in known.tools)) return
+            const tools = known?.tools ?? latest.tools ?? await registeredTools() ?? {}
+            const index = capabilityIndex(tools, await skillsIn(info.location.directory))
+            const before = attached.get(input.sessionID)
+            const have = new Set([...(prompt.skills ?? []).map(skill => String(skill.id)), ...(known?.loaded ?? []), ...(before?.ever ?? [])])
+            const wanted = (await topOfMind.skillsToLoad(input.sessionID, index, text, parseModelRef(current.topOfMindModel))).filter(name => !have.has(name))
+            if (!wanted.length) return
+            // Nor one the session's stored messages already hold (OpenCode's own skill action puts a skill there
+            // without the markers the requests show); a session that can't be read gets the hints only.
+            const context = (ctx.session as unknown as { context?: (input: { sessionID: string }) => Promise<unknown> }).context
+            const present = context && storedSkills(await context({ sessionID: input.sessionID }))
+            if (!present) return
+            const names = wanted.filter(name => !present.has(name)).slice(0, 2)
+            if (!names.length) return
+            prompt.skills = [...(prompt.skills ?? []), ...names.map(id => ({ id }))]
+            attached.delete(input.sessionID)
+            attached.set(input.sessionID, { key: messageKey(user), skills: new Set(names), ever: new Set([...(before?.ever ?? []), ...names]) })
+            if (attached.size > 500) attached.delete(attached.keys().next().value!)
+          } catch (error) { warn("could not load the hinted skill with the message", error) }
+        }))
         // The system prompt gets only text that never changes (the guides); whatever changes goes in the tail message at
         // the end, so the provider's cache of the conversation stays valid from request to request. Keep-alive requests
         // (OpenCode's warming), compaction and other generate requests reuse that cache only with the same system prompt,
@@ -323,7 +382,7 @@ export function createPlugin(): Plugin.Plugin {
           if (current.reminders && (!input.tools || "reminder" in input.tools)) input.system.push({ type: "text", text: REMINDER_GUIDE })
         }
         const lifetimeOf = lifetimes(() => (ctx.model as unknown as { list(input: unknown): Promise<unknown> }).list({ types: ["chat"] }))
-        registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID); guides(input) }))
+        registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID); attached.delete(input.sessionID); guides(input) }))
         registrations.push(await ctx.session.hook("generate", async input => { guides(input) }))
         registrations.push(await ctx.session.hook("context", async input => {
           const current = settings.current()
@@ -352,8 +411,14 @@ export function createPlugin(): Plugin.Plugin {
           }
           if (current.topOfMind && input.tools) {
             try {
-              const index = capabilityIndex(input.tools as Record<string, { description?: string }>, "skill" in input.tools ? await skillsFor(input.sessionID) : [])
-              const cues = topOfMind.cues(input.sessionID, index, recentOf(input.messages), parseModelRef(current.topOfMindModel))
+              const tools = input.tools as Record<string, { description?: string }>
+              if (current.autoLoadSkills.length) remember(input.sessionID, { tools, loaded: loadedSkills(input.messages), ...((model => model && { model })(modelName((input as { model?: unknown }).model))) })
+              const index = capabilityIndex(tools, "skill" in tools ? await skillsFor(input.sessionID) : [])
+              let recent = recentOf(input.messages)
+              // Skills loaded with this message need no hint to load them.
+              const loadedWith = attached.get(input.sessionID)
+              if (loadedWith && loadedWith.key === messageKey(recent.user)) recent = { ...recent, used: new Set([...recent.used, ...[...loadedWith.skills].map(id => `skill:${id}`)]) }
+              const cues = await topOfMind.cuesWaiting(input.sessionID, index, recent, parseModelRef(current.topOfMindModel))
               if (cues.length) tail.push(cueText(cues))
             } catch (error) { warn("top of mind skipped", error) }
           }

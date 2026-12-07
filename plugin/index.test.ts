@@ -20,7 +20,7 @@ type Tool = { name: string; execute: (input: unknown, context: unknown) => Promi
 const TOOLS_DIR = fileURLToPath(new URL("../.local/test-tools/", import.meta.url))
 before(async () => { await new ToolEnv({ plugin: "oc-enhance", manifestDir: fileURLToPath(new URL("../tools/", import.meta.url)), dir: TOOLS_DIR }).ensure(line => console.log(line)) })
 
-async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string; skills?: { id: string; name: string; description: string }[]; models?: () => unknown[] } = {}) {
+async function host(options: { deny?: (action: string, path: string) => boolean; checkpoint?: string; skills?: { id: string; name: string; description: string }[]; models?: () => unknown[]; sessionModel?: (sessionID: string) => unknown; contextOf?: (sessionID: string) => unknown } = {}) {
   const data = await scratch()
   const project = await scratch()
   const transforms: ((editor: any) => void)[] = []
@@ -67,7 +67,8 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
       scan: async ({ prefix }: { prefix: string }) => ({ entries: [...store].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })) }),
     },
     session: {
-      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, parentID: parents[sessionID], location: { directory: project } }),
+      get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, parentID: parents[sessionID], location: { directory: project }, ...(options.sessionModel && { model: options.sessionModel(sessionID) }) }),
+      context: async ({ sessionID }: { sessionID: string }) => options.contextOf ? options.contextOf(sessionID) : [],
       list: async ({ parentID }: { parentID: string }) => ({ data: Object.keys(parents).filter(id => parents[id] === parentID).map(id => ({ id, parentID })) }),
       interrupt: async ({ sessionID }: { sessionID: string }) => { interrupted.push(sessionID) },
       prompt: async (input: { sessionID: string; text: string }) => { prompts.push(input) },
@@ -394,6 +395,67 @@ test("top of mind matches skills by id: a display name (Report) is only a label"
   assert.match(await tail("Use the report skill to file this bug"), /- report: Use when the user wants to report/, "named by its id, and the cue gives the id to load")
   await h.cleanup()
 })
+test("hinted skills load with the message only for the models chosen in Settings, once per session", async () => {
+  const h = await host({
+    skills: [{ id: "gnuplot", name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots, error bars." }],
+    sessionModel: id => id.startsWith("loc") ? { providerID: "local", id: "nemotron-3.5-lightning" } : { providerID: "open-claude", id: "claude-haiku-5-5" },
+  })
+  const prompt = async (sessionID: string, text: string) => {
+    const input = { sessionID, messageID: `msg_${sessionID}_${text.length}`, prompt: { text } as { text: string; skills?: { id: string }[] }, delivery: "queue" }
+    await h.run("session.prompt", input)
+    return input.prompt.skills?.map(skill => skill.id) ?? []
+  }
+  const named = "Plot the frame times with gnuplot as a heatmap"
+  assert.deepEqual(await prompt("loc1", named), [], "off by default: hints only")
+  await h.rpc().update({ autoLoadSkills: ["local/*"] })
+  assert.deepEqual((await h.rpc().state({})).settings.autoLoadSkills, ["local/*"])
+  assert.deepEqual(await prompt("loc1", named), ["gnuplot"], "a chosen model: the skill comes with the message")
+  assert.deepEqual(await prompt("loc1", "Now plot the memory use with gnuplot too"), [], "never twice in a session")
+  assert.deepEqual(await prompt("hk1", named), [], "another model: hints only")
+  assert.deepEqual(await prompt("loc2", "Rename the variable x to y in main.ts"), [], "nothing to load")
+  // The skill loaded with the message needs no hint to load it again.
+  assert.deepEqual(await prompt("loc3", named), ["gnuplot"])
+  const input = { sessionID: "loc3", system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: named }] }] as any[], tools: { skill: { description: "Load a skill." }, read: { description: "Read a file." } } }
+  await h.run("session.context", input)
+  assert.doesNotMatch(JSON.stringify(input.messages), /Load this skill/)
+  // A session known to have no skill tool gets none.
+  const noSkillTool = { sessionID: "loc4", system: [] as any[], messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }] as any[], tools: { read: { description: "Read a file." } } }
+  await h.run("session.context", noSkillTool)
+  assert.deepEqual(await prompt("loc4", named), [])
+  await h.cleanup()
+})
+
+test("a hinted skill the session already holds is not loaded with the message again", async () => {
+  const skillMessage = { type: "skill", skill: "gnuplot", name: "gnuplot", text: "---\nname: gnuplot\n…" }
+  const call = (status: string) => ({ type: "assistant", content: [{ type: "tool", name: "skill", state: { status, input: { name: "gnuplot" } } }] })
+  const stored: Record<string, unknown> = {
+    action: [skillMessage],
+    mentioned: [{ type: "user", text: "Use the gnuplot skill", skills: [{ id: "gnuplot", name: "gnuplot" }] }],
+    called: [call("completed")],
+    wrapped: { data: [skillMessage] },
+    failed: [call("error")],
+  }
+  const h = await host({
+    skills: [{ id: "gnuplot", name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots, error bars." }],
+    sessionModel: () => ({ providerID: "local", id: "nemotron-3.5-lightning" }),
+    contextOf: id => { if (id === "unreadable") throw new Error("not readable"); return stored[id] ?? [] },
+  })
+  await h.rpc().update({ autoLoadSkills: ["local/*"] })
+  const prompt = async (sessionID: string) => {
+    const input = { sessionID, messageID: `msg_${sessionID}`, prompt: { text: "Plot the frame times with gnuplot as a heatmap" } as { text: string; skills?: { id: string }[] }, delivery: "queue" }
+    await h.run("session.prompt", input)
+    return input.prompt.skills?.map(skill => skill.id) ?? []
+  }
+  assert.deepEqual(await prompt("action"), [], "put there by OpenCode's own skill action")
+  assert.deepEqual(await prompt("mentioned"), [], "came with an earlier message")
+  assert.deepEqual(await prompt("called"), [], "loaded with the skill tool")
+  assert.deepEqual(await prompt("wrapped"), [])
+  assert.deepEqual(await prompt("failed"), ["gnuplot"], "a failed skill call loaded nothing")
+  assert.deepEqual(await prompt("unreadable"), [], "a session that can't be read gets the hints only")
+  assert.deepEqual(await prompt("fresh"), ["gnuplot"])
+  await h.cleanup()
+})
+
 test("notes: only goal is required; a failing save does not trigger a reminder loop; reminders are spaced", async () => {
   const h = await host()
   assert.match(await h.call("save_task_notes", { goal: "Just a goal" }, "q"), /saved/)

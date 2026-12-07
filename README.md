@@ -8,7 +8,7 @@ macOS and Linux; the current OpenCode (2.4.5) and Pixi.
 |---|---|
 | **Task notes, Pause and Resume** | Agents keep short notes (goal, done so far, next step, decisions, files) that they see on every turn and are reminded to keep current. **Pause** above the message box stops the agent, its subagents and the background commands it started, saves a notes checkpoint, and keeps everything stopped; **Resume** continues from the notes. Notes survive restarts and can be handed to a colleague as a file. |
 | **Reminders** | `reminder`: agents set timers for themselves ("in 40 min, check the training run") and end their turn; they are woken with their message when it is due, even after a restart, instead of sleeping in the shell or forgetting. A pill above the message box ("Agent wakes in 38 min") shows that the agent will continue by itself; click it to see or cancel reminders. A paused session gets its reminders on Resume. |
-| **Top of mind** | At most three short cues for the capabilities the moment calls for, from the session's own tools and skills: a skill you name or a request clearly matches, a Word file to read, a long job to wait for. Simple rules decide; weaker matches are shown only when an optional fast model (Settings → Enhance) confirms them. See [Top of mind](#top-of-mind). |
+| **Top of mind** | At most three short cues for the capabilities the moment calls for, from the session's own tools and skills: a skill you name or a request clearly matches, a Word file to read, a long job to wait for, a question for exact facts. Simple rules decide; weaker matches are shown only when an optional fast model (Settings → Enhance) confirms them. See [Top of mind](#top-of-mind). |
 | **Documents** | `read_document`: Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF as text, by paragraph range, sheet, slide or page. OpenCode's own reader handles text, code, images and PDFs, but not Office files. |
 | **Project search** | `search_project`: find where something is described or implemented when you don't know the exact words, across code and documents; one passage per file with its location. Keyword ranking works out of the box; meaning-based ranking after a one-time download. |
 | **Shared terminals** | `terminal_list`, `terminal_read`, `terminal_write`, `terminal_open`: agents use the terminals in the Review pane with you (Desktop). See [shared terminals](docs/terminals.md). |
@@ -92,18 +92,25 @@ the context. Cues follow these rules:
 
 - **A skill** is suggested when you name it ("plot it with gnuplot", "the pixi skill") or when the request clearly is
   about it: most of its technical words belong to that one skill. Such a cue asks the agent to load the skill before
-  it starts.
+  it starts. A skill name that is also something else (Odin, Genesis, Dora, Jai, TVM) counts only when it is named as
+  a thing to use ("in Odin", "Odin code", "load the jai skill") or comes with other words of the skill.
 - **A tool** is suggested for moments that are easy to recognize: a Word or PDF file to read, a job that takes an hour
-  (a reminder instead of sleeping), a request for exact sources (the reference library), "where in this project do we
-  …" (project search), writing a handoff.
+  (a reminder instead of sleeping), a request for exact sources or a question for exact facts (a setting by name, a
+  default, a versioned product, a named document, a number: the reference library, after any skill), "where in this
+  project do we …" (project search), writing a handoff.
 - **Never** for names in quotes, after "not" or "without", in a question about the cues themselves, in links or product
   names ("Google Chrome"), or for reminders and background results the agent receives. A skill named somewhere in a very
   long discussion is not suggested by the rules alone.
-- **With a fast model** (Settings → Enhance → Fast model): weaker word matches go to the model, which runs in the
-  background and never delays a request. A match is shown only if the model, asked about that same message, picks it
-  too; the model may also add a skill or tool the rules missed. Settings tests the model when you choose it and shows
-  when it stops answering (for example a model that was removed, or a used-up quota); top of mind then uses the rules
-  alone.
+- **With a fast model** (Settings → Enhance → Fast model): weaker word matches go to the model. When the rules
+  found a skill only by its words, the first step of a message waits up to 6 s for the model's answer; a slow or
+  failing model leaves the rules alone, and its answer still counts from the next step. Other steps never wait. A
+  match is shown only if the model, asked about that same message, picks it too; the model may also add a skill or
+  tool the rules missed. Settings tests the model when you choose it and shows when it stops answering (for example
+  a model that was removed, or a used-up quota); top of mind then uses the rules alone.
+- **Loading the skill with the message** (Settings → Enhance → Top of mind, for the models you list, such as
+  `local/*`): instead of a hint to load it, a strongly hinted skill comes with your message, as if you had mentioned
+  it. Small models often skip the hint. At most two skills per message, never one the session has loaded before. Off
+  by default.
 
 How well this works, measured on the maintainer's real conversations (1,064 messages; random samples labelled blind):
 
@@ -114,6 +121,11 @@ How well this works, measured on the maintainer's real conversations (1,064 mess
 - Cues matter most to weaker models. On 12 tasks that need a skill, a free, weaker model as the agent loaded the right
   skill 12 times with 1.5.6's cues and 5 times without, but also loaded wrong extra skills those cues suggested.
   Claude Haiku 5.5 as the agent: 12 of 12 with 1.6's cues and 8 without, with no wrong skills loaded.
+- On a skill-uptake evaluation (Dec 2026; 135 held-back questions that each need one fact from a skill or the reference
+  library), the first step got a strong hint for the right skill on 55% of the questions with 1.7's rules and on 72%
+  with the fast model's answer waited for; unrelated questions with a strong hint went from 4 of 12 to 0 of 12. On the
+  maintainer's real messages the first step waits on about 1 in 4 (Claude Haiku 5.5 answered in 1.9 s at the median).
+  The exact-facts hint fired on 22 of 30 library questions and on 3.3% of real messages.
 
 ## Documents
 

@@ -1,7 +1,8 @@
 // Top of mind: in long chats agents forget capabilities they have (a tool for Office files, reminders, a skill, the
 // reference library). Each model request gets at most a few short cues for the capabilities this moment calls for,
 // chosen from the session's own tools and skills (OpenCode's built-ins, every plugin, MCP) by rules and, if the user
-// picked one in Settings, a fast model that runs in the background and never delays a request.
+// picked one in Settings, a fast model that runs in the background. The model delays a request only at the first one of
+// a user message whose rules found a skill by its words alone: then it gets up to 6 s to confirm (see cuesWaiting).
 // An irrelevant cue costs more than a missing one (it distracts, and weaker models follow it), so the rules show a skill
 // only when the user names it or the request clearly matches it (then as an instruction to load it). Weaker word
 // matches, which on real conversations were right about one time in ten, are shown only when the fast model confirms
@@ -62,13 +63,61 @@ const textOf = (content: unknown): string => {
  */
 const NOTICE = /^\s*(<(reminder|background-result|conversation-checkpoint)\b|Resume the paused task\. Check your task notes)/
 
+// A skill's text loaded with a message or by the skill tool: not the user's words, but a sign the skill is in use.
+const SKILL_BLOCK = /<skill_content\b[^>]*>[\s\S]*?(<\/skill_content>|$)/g
+const SKILL_NAME = /<skill_content\b[^>]*\bname="([^"]+)"/g
+const userText = (content: unknown) => textOf(content).replace(SKILL_BLOCK, " ").trim()
+
+/** The key of a user message: cues, counts and the fast model's answer belong to one message. */
+export const messageKey = (user: string) => `${user.length}:${user.slice(0, 200)}`
+
+/** Every skill the conversation has loaded: by the skill tool, or with a message. */
+export function loadedSkills(messages: unknown): Set<string> {
+  const loaded = new Set<string>()
+  for (const message of Array.isArray(messages) ? messages as { content?: unknown }[] : []) {
+    if (Array.isArray(message.content)) for (const part of message.content as Record<string, unknown>[]) {
+      const input = part.input as Record<string, unknown> | undefined
+      if (part.type === "tool-call" && part.name === "skill" && input) loaded.add(String(input.name ?? input.id ?? ""))
+    }
+    for (const match of textOf(message.content).matchAll(SKILL_NAME)) loaded.add(match[1]!)
+  }
+  loaded.delete("")
+  return loaded
+}
+
+/**
+ * Every skill in a session's stored messages (OpenCode's session context: the messages after the last compaction):
+ * skill messages from OpenCode's own skill action, skills that came with a user message, and skill tool calls that
+ * did not fail. Undefined when the messages can't be read.
+ */
+export function storedSkills(messages: unknown): Set<string> | undefined {
+  const data = (messages as { data?: unknown } | null | undefined)?.data
+  const list = Array.isArray(messages) ? messages : Array.isArray(data) ? data : undefined
+  if (!list) return undefined
+  const skills = new Set<string>()
+  for (const message of list as Record<string, unknown>[]) {
+    if (!message || typeof message !== "object") continue
+    if (message.type === "skill" && typeof message.skill === "string") skills.add(message.skill)
+    if (Array.isArray(message.skills)) for (const skill of message.skills as Record<string, unknown>[]) if (typeof skill?.id === "string") skills.add(skill.id)
+    if (Array.isArray(message.content)) for (const part of message.content as Record<string, unknown>[]) {
+      const state = part?.state as { status?: unknown; input?: unknown } | undefined
+      if (part?.type !== "tool" || part.name !== "skill" || !state || state.status === "error") continue
+      const input = state.input as Record<string, unknown> | undefined
+      const id = typeof input === "object" && input ? input.name ?? input.id : undefined
+      if (typeof id === "string") skills.add(id)
+    }
+  }
+  skills.delete("")
+  return skills
+}
+
 /** Reads the request's messages (OpenCode's model messages: user, assistant with tool calls, tool results). */
 export function recent(messages: unknown): Recent {
   const list = Array.isArray(messages) ? messages as { role?: string; content?: unknown }[] : []
   let lastUser = -1
   for (let index = list.length - 1; index >= 0; index--) {
     const message = list[index]!
-    if (message.role === "user" && textOf(message.content).trim() && !NOTICE.test(textOf(message.content))) { lastUser = index; break }
+    if (message.role === "user" && userText(message.content) && !NOTICE.test(userText(message.content))) { lastUser = index; break }
   }
   const used = new Set<string>()
   let calls = 0
@@ -84,10 +133,18 @@ export function recent(messages: unknown): Recent {
       if (name === "skill" && input) used.add(`skill:${String(input.name ?? input.id ?? "")}`)
     }
   })
-  const user = lastUser >= 0 ? textOf(list[lastUser]!.content).trim() : ""
+  // Skills loaded with the message: their text is in it or in the user-role messages just before it.
+  if (lastUser >= 0) {
+    let from = lastUser
+    while (from > 0 && list[from - 1]!.role === "user") from--
+    for (const message of list.slice(from)) for (const match of textOf(message.content).matchAll(SKILL_NAME)) used.add(`skill:${match[1]}`)
+  }
+  const user = lastUser >= 0 ? userText(list[lastUser]!.content) : ""
   const last = list.slice(-12).filter(message => message.role !== "system")
-  const text = last.map(message => `${message.role}: ${textOf(message.content)}`).join("\n")
-  const activity = last.filter(message => message.role !== "user" || NOTICE.test(textOf(message.content))).map(message => textOf(message.content)).join("\n")
+  // A loaded skill's text is a line in the conversation, not pages of it.
+  const brief = (content: unknown) => textOf(content).replace(SKILL_BLOCK, block => `[skill ${(/\bname="([^"]+)"/.exec(block) ?? [])[1] ?? "?"} loaded]`)
+  const text = last.map(message => `${message.role}: ${brief(message.content)}`).join("\n")
+  const activity = last.filter(message => message.role !== "user" || NOTICE.test(textOf(message.content))).map(message => brief(message.content)).join("\n")
   return { user, text: text.slice(-6000), activity: activity.slice(-3000), used, calls }
 }
 
@@ -134,6 +191,9 @@ const STOP = new Set(("a about above after again against all also am an and any 
   " cli command commands option options flag flags config configuration json yaml toml csv text print output input message messages help error errors debug debugging fix test tests check checks convert time timestamp format formats line lines count sample first second string strings value values list read write create delete update open save call function functions api library libraries version versions install setup example examples simple basic one two three link links").split(" "))
 // Skill names that are everyday words: mentioning them is no sign the user means the skill.
 const EVERYDAY = new Set(["arrow", "rerun", "datasets", "diagrams", "report", "data", "math", "simulation", "polars"])
+// Skill names that are also something else (Norse god, Bible book and band, DevOps metrics, a first name, the time
+// value of money in finance): named alone they are no request for the skill (see skillScores).
+const AMBIGUOUS = new Set(["odin", "genesis", "dora", "jai", "tvm"])
 const stem = (word: string) => word.length > 5 ? word.replace(/(ations?|ated|ates|ate|ating|ions?|ings?|ers?|ed|es|s)$/, "") : word.length > 4 ? word.replace(/s$/, "") : word
 // Everyday words that skill descriptions happen to contain ("gaps", "release", "review", "high"): they add a little to a
 // score but never count as the distinctive evidence a cue needs.
@@ -253,8 +313,13 @@ export function skillScores(index: readonly Capability[], message: string): { sc
       if (weight >= 1.5 && !common) words.push(word)  // a technical word few skills share
     }
     if (named) score += 6
+    // A name that is also something else (a god, a band, a metric, a colleague) is an instruction only when it is named
+    // as a thing to use ("in Odin", "Odin code", "load the jai skill") or other words of the skill come with it.
+    const ambiguous = AMBIGUOUS.has(full.toLowerCase())
+    const usage = ambiguous && namedForUse(lower, new RegExp(`(^|[^a-z0-9-])((with|using|use|via|in|into|from|for|to|load|loading) (the |my |our |this |that |an? )?${name}\\b(?![.\\w])|${name}('s)? (programs?|code|procedures?|packages?|modules?|projects?|simulator|simulation|scenes?|dataflows?|nodes?|compiler|structs?|scripts?|builds?|files?|examples?|beta|syntax|loops?|tests?|environments?|env|manifest|recording|viewer|models?|skills?)\\b)`, "gi"))
+    const strong = named && (!ambiguous || usage || words.some(word => !doc.name.has(word)))
     // One distinctive word is too little evidence ("release", "gaps" in a meta question) unless it is the name.
-    return { name: doc.skill.name, score: words.length >= 2 || named ? score : 0, named, words, strong: named }
+    return { name: doc.skill.name, score: words.length >= 2 || named ? score : 0, named, words, strong }
   }).filter(item => item.score > 0 && allowed(item.name)).sort((a, b) => b.score - a.score)
   return { scores, size: said.size }
 }
@@ -298,6 +363,31 @@ export function skillMatches(index: readonly Capability[], message: string, opti
 /** A message this long (content words) is a discussion: a skill named in it is only a candidate for the model. */
 const DISCUSSION = 100
 
+// A question for exact facts the reference library holds: a setting by name or its default, a versioned product, a
+// named document, a number. On the skill-uptake evaluation's tuning questions it fired on 22 of 30 library questions
+// (the citation rule alone: none), on 4 of 46 unrelated ones and on 3.3% of real messages.
+const FACT_SETTING = /\b(which|what)\b[^.?!\n]{0,80}?\b(flags?|options?|config(uration)? keys?|keys?|settings?|fields?|parameters?|params?|arguments?|args?|functions?|methods?|procedures?|constants?|variables?|env(ironment)? var(iable)?s?|attributes?|propert(y|ies)|macros?|commands?|subcommands?|switch(es)?)\b/i
+const FACT_DEFAULT = /\b(what('s| is| are)? (its|the|their) defaults?|default values?|(its|their) defaults?)\b/i
+const NOT_A_PRODUCT = new Set(("about around roughly median mean average take takes took cost costs from to at of is was by over under than only just nearly almost maybe " +
+  "for in on with and or but got get gets now still down up near step steps page pages section sections chapter figure table line lines item items " +
+  "level grade rating score scored scale ratio factor version eq equation appendix part parts").split(" "))
+const UNIT_AFTER = /^\s*(s|ms|sec|secs|seconds?|min|mins|minutes?|h|hrs?|hours?|days?|weeks?|%|x|gb|mb|kb|tb|gib|mib|k|m|pts?|points?|percent)\b/i
+/** A product with a version ("Zenoh 1.10", "Polars 2.x", "flecs v4", "seL4 17.0.0"); not "about 2.5 hours". */
+function versioned(text: string): boolean {
+  if (/\b\d+\.\d+\.\d+\b|\b\d+\.x\b|\bv\d+(\.\d+)*\b/.test(text)) return true
+  for (const match of text.matchAll(/\b([A-Za-z][\w+-]*)\s+v?(\d+\.\d+)\b/g)) {
+    if (NOT_A_PRODUCT.has(match[1]!.toLowerCase())) continue
+    if (UNIT_AFTER.test(text.slice((match.index ?? 0) + match[0].length))) continue
+    return true
+  }
+  return false
+}
+const NAMED_DOCUMENT = /\b(the|its|their|this|that|our)\s+([\w.+-]+\s+){0,2}(manual|docs|documentation|paper|spec|specification|changelog|release notes|readme|guide|handbook|standard|book|tutorial|white ?paper|faq|man page|rfc)\b/i
+const FACT_NUMBER = /\b(how many|how much|how long|how often|how big|how large|how fast|what share|what fraction|what percentage|what percent|which year|what year|roughly what)\b/i
+/** The request (requestText) asks something whose answer is an exact fact. */
+export const asksForFacts = (text: string) => /\?/.test(text) && (FACT_SETTING.test(text) || FACT_DEFAULT.test(text) || versioned(text) || NAMED_DOCUMENT.test(text) || FACT_NUMBER.test(text))
+const FACTS_WHY = "a question for exact facts (a version, default, name or number): after loading any skill named above, search the reference library and cite the section it returns"
+
 /**
  * Cues by rules: cheap, predictable, for the moments that are easy to recognize. A skill matched by shared words alone
  * comes back as a candidate (on real conversations such matches were right about one time in ten): it is shown only
@@ -316,7 +406,12 @@ export function ruleCues(index: readonly Capability[], recent: Recent): Cue[] {
     }
   }
   const allowed = familyFilter(index, requestText(recent.user ?? ""))
-  return cues.filter(cue => !cue.name.startsWith("skill:") || allowed(cue.name)).slice(0, 4)
+  const picked = cues.filter(cue => !cue.name.startsWith("skill:") || allowed(cue.name)).slice(0, 4)
+  // Exact facts: the reference library, after any skill (it comes last, so skill hints keep their place).
+  if (recent.user && available.has("library_search") && !recent.used.has("library_search") && !picked.some(cue => cue.name === "library_search") && asksForFacts(requestText(recent.user))) {
+    picked.push({ name: "library_search", why: FACTS_WHY, source: "rule" })
+  }
+  return picked
 }
 
 /** The tail message the agent sees. */
@@ -393,11 +488,18 @@ interface SessionState {
   shown: Map<string, number>
   /** The skill cues chosen at this message's first request (later requests never add weaker ones). */
   skills?: Set<string>
+  /** Tool calls in the conversation at this message's first request (unknown while only the prompt hook saw it). */
+  start?: number
+  /** The model's answer; `calls`: tool calls since `start` when it was asked. */
   model?: { cues: Cue[]; key: string; calls: number; at: number }
   asked: number
   pending?: boolean
+  asking?: Promise<void>
   last?: { cues: Cue[]; at: number }
 }
+
+/** What a request starts from: the message's state, the rules' cues, and the model request under way, if any. */
+interface Begun { readonly state: SessionState; readonly key: string; readonly rules: readonly Cue[]; readonly skills: ReadonlySet<string>; readonly first: boolean; readonly asking?: Promise<void> }
 
 const GLOBAL = Symbol.for("oc-enhance.topofmind.v2")
 const shared = ((globalThis as Record<symbol, unknown>)[GLOBAL] ??= { sessions: new Map(), health: new Map() }) as { sessions: Map<string, SessionState>; health: Map<string, ModelHealth> }
@@ -413,26 +515,74 @@ export interface TopOfMindHost {
 const BACKOFF = 10 * 60_000
 /** Model requests per user message: the first, then one every REFRESH tool calls. */
 const MAX_ASKS = 3, REFRESH = 10
+/**
+ * How long the first request of a message waits for the model when the rules found a skill by its words alone. With
+ * the model's answer at the first request, a strong hint named the right skill for 72% of the eval's test questions
+ * instead of 55%, and for none of its unrelated ones (Claude Haiku 5.5 answered in 1.9 s at the median).
+ */
+export const FIRST_WAIT = 6000
 
 export class TopOfMind {
   constructor(private readonly host: TopOfMindHost, private readonly now = () => Date.now()) {}
 
   /**
-   * The cues for this request (synchronous apart from reading state; the model, if any, is asked in the background and
-   * its answer is used from the next request on, for the same user message only).
+   * The cues for this request, without waiting (the model, if any, is asked in the background and its answer is used
+   * from the next request on, for the same user message only).
    */
   cues(sessionID: string, index: readonly Capability[], recent: Recent, model?: ModelRef): Cue[] {
-    const key = `${recent.user.length}:${recent.user.slice(0, 200)}`
+    return this.#choose(this.#begin(sessionID, index, recent, model, true), recent, index, true)
+  }
+
+  /**
+   * The cues for this request. At the first request of a user message whose rules found a skill only by its words, it
+   * waits up to `waitMs` for the model to confirm or overrule it; a slow or failing model leaves the rules alone.
+   */
+  async cuesWaiting(sessionID: string, index: readonly Capability[], recent: Recent, model?: ModelRef, waitMs = FIRST_WAIT): Promise<Cue[]> {
+    const begun = this.#begin(sessionID, index, recent, model, true)
+    if (begun.first) await this.#settle(begun, waitMs)
+    return this.#choose(begun, recent, index, true)
+  }
+
+  /**
+   * The skills worth loading with a new user message (as a strong first-request hint would name them), for agents that
+   * tend to skip the hint. Begins the message's cues without counting them as shown.
+   */
+  async skillsToLoad(sessionID: string, index: readonly Capability[], text: string, model?: ModelRef, waitMs = FIRST_WAIT): Promise<string[]> {
+    const message = recent([{ role: "user", content: text }])
+    if (!message.user) return []
+    const begun = this.#begin(sessionID, index, message, model, false)
+    await this.#settle(begun, waitMs)
+    return this.#choose(begun, message, index, false).filter(cue => cue.strong && cue.name.startsWith("skill:")).map(cue => cue.name.slice("skill:".length))
+  }
+
+  #begin(sessionID: string, index: readonly Capability[], recent: Recent, model: ModelRef | undefined, inContext: boolean): Begun {
+    const key = messageKey(recent.user)
     let state = sessions.get(sessionID)
-    if (!state || state.key !== key) sessions.set(sessionID, state = { key, shown: new Map(), asked: 0 })
+    const first = !state || state.key !== key
+    if (!state || first) sessions.set(sessionID, state = { key, shown: new Map(), asked: 0 })
+    // The prompt hook sees only the new message; the first model request knows the conversation's tool calls.
+    if (inContext) state.start ??= recent.calls
     const rules = ruleCues(index, recent)
-    state.skills ??= new Set(rules.filter(cue => cue.name.startsWith("skill:")).map(cue => cue.name))
-    if (model) this.#refresh(sessionID, state, index, recent, model, key, rules)
+    const skills = state.skills ??= new Set(rules.filter(cue => cue.name.startsWith("skill:")).map(cue => cue.name))
+    const asking = model ? this.#refresh(sessionID, state, index, recent, model, key, rules) : undefined
+    return { state, key, rules, skills, first, ...(asking && { asking }) }
+  }
+
+  /** Waits for the model's answer (at most `waitMs`) when the rules found a skill by its words alone. */
+  async #settle(begun: Begun, waitMs: number): Promise<void> {
+    if (!begun.asking || !begun.rules.some(cue => cue.name.startsWith("skill:") && (cue.candidate || cue.matched))) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([begun.asking, new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs); timer.unref?.() })])
+    clearTimeout(timer)
+  }
+
+  #choose(begun: Begun, recent: Recent, index: readonly Capability[], count: boolean): Cue[] {
+    const { state, key, rules, skills } = begun
     const answer = state.model?.key === key ? state.model : undefined
     const confirmed = new Set(answer?.cues.map(cue => cue.name))
     const merged = new Map<string, Cue>()
     for (const cue of rules) {
-      if (cue.name.startsWith("skill:") && !state.skills.has(cue.name)) continue
+      if (cue.name.startsWith("skill:") && !skills.has(cue.name)) continue
       const yes = confirmed.has(cue.name)
       // A candidate needs the model's yes; a skill matched by words alone that the model did not pick is left out.
       if ((cue.candidate || (answer && cue.matched)) && !yes) continue
@@ -440,7 +590,8 @@ export class TopOfMind {
     }
     const allowed = familyFilter(index, unquoted(recent.user ?? ""))
     for (const cue of answer?.cues ?? []) if (!merged.has(cue.name) && !recent.used.has(cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
-    const chosen = [...merged.values()].filter(cue => (state!.shown.get(cue.name) ?? 0) < 2).slice(0, 3)
+    const chosen = [...merged.values()].filter(cue => (state.shown.get(cue.name) ?? 0) < 2).slice(0, 3)
+    if (!count) return chosen
     for (const cue of chosen) state.shown.set(cue.name, (state.shown.get(cue.name) ?? 0) + 1)
     if (chosen.length) state.last = { cues: chosen, at: this.now() }
     return chosen
@@ -465,21 +616,23 @@ export class TopOfMind {
     return shared.health.get(name)!
   }
 
-  #refresh(sessionID: string, state: SessionState, index: readonly Capability[], recent: Recent, model: ModelRef, key: string, rules: readonly Cue[]) {
+  /** Asks the model when it is due; returns the request under way (it never rejects). */
+  #refresh(sessionID: string, state: SessionState, index: readonly Capability[], recent: Recent, model: ModelRef, key: string, rules: readonly Cue[]): Promise<void> | undefined {
     // Ask for a new user message, then again every REFRESH tool calls (at most MAX_ASKS times); one request at a time.
-    if (state.pending || state.asked >= MAX_ASKS) return
-    if (state.model && state.model.key === key && recent.calls - state.model.calls < REFRESH) return
+    if (state.pending) return state.asking
+    if (state.asked >= MAX_ASKS) return undefined
+    const since = state.start === undefined ? 0 : recent.calls - state.start
+    if (state.model && state.model.key === key && since - state.model.calls < REFRESH) return undefined
     const name = `${model.providerID}/${model.id}`
     const health = shared.health.get(name)
-    if (health && !health.ok && this.now() - health.at < BACKOFF) return
+    if (health && !health.ok && this.now() - health.at < BACKOFF) return undefined
     state.pending = true
     state.asked++
-    const calls = recent.calls
-    void this.host.generate(model, modelPrompt(index, recent, rules.filter(cue => cue.candidate || cue.matched).map(cue => cue.name)))
+    state.asking = this.host.generate(model, modelPrompt(index, recent, rules.filter(cue => cue.candidate || cue.matched).map(cue => cue.name)))
       .then(text => {
         const cues = parseModelCues(text, index)
         if (!cues) throw new Error(`no JSON answer (${JSON.stringify(text.slice(0, 80))})`)
-        state.model = { cues, key, calls, at: this.now() }
+        state.model = { cues, key, calls: since, at: this.now() }
         shared.health.set(name, { model: name, ok: true, at: this.now() })
       })
       .catch(error => {
@@ -488,5 +641,6 @@ export class TopOfMind {
         shared.health.set(name, { model: name, ok: false, at: this.now(), error: message.slice(0, 300) })
       })
       .finally(() => { state.pending = false })
+    return state.asking
   }
 }

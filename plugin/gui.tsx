@@ -1,6 +1,6 @@
 import { Command, ComposerPill, Plugin, SettingsPage, type Context, type MountedSession } from "@opencode/plugin/gui"
 import { createSignal, onCleanup, onMount, Show, type JSX } from "solid-js"
-import { EnhanceRpc, type SessionView, type StateView } from "./rpc.js"
+import { EnhanceRpc, parsePatterns, type SessionView, type StateView } from "./rpc.js"
 import { Terminals } from "./terminal-rpc.js"
 import { ClientBackend, perform, type Operation, type PtyApi } from "./terminal.js"
 
@@ -65,6 +65,15 @@ function SettingsView(props: { ctx: Context; client: () => Client }) {
       ctx.toast.show(health?.ok ? { title: `Top of mind uses ${choice}`, variant: "success" } : { title: `${choice} did not answer`, description: health?.error ?? "no answer", variant: "error" })
     } catch (cause) { ctx.toast.show({ title: "Enhance", description: message(cause), variant: "error" }) }
   }
+  const editAutoLoad = async () => {
+    const text = await ctx.dialogs.prompt({
+      title: "Models that get the hinted skill loaded with the message",
+      description: "For agents that tend to skip a hint to load a skill (often small or local models). Patterns, comma-separated; * matches anything. Empty: hints only.",
+      placeholder: "local/*, *nemotron*", value: state()?.settings.autoLoadSkills.join(", ") ?? "",
+    })
+    if (text === undefined) return
+    await act(() => api().update({ autoLoadSkills: parsePatterns(text) }), "Saved")
+  }
   const testModel = () => void act(async () => {
     const next = await api().testModel({}) as unknown as StateView
     const health = next.topOfMindModel
@@ -92,7 +101,7 @@ function SettingsView(props: { ctx: Context; client: () => Client }) {
       <Show when={state()}>{current => <>
         {feature("notes", "Task notes, Pause and Resume", "Agents keep short notes (goal, progress, next step) that they see on every turn and are reminded to keep current. Pause above the message box stops the agent, its subagents and the background commands it started, saves a notes checkpoint, and keeps everything stopped until you resume; the agent then continues from its notes. Notes can be handed to a colleague as a file in the project (.opencode/handoffs).")}
         {feature("reminders", "Reminders", "Adds reminder: agents set timers for themselves (\"in 40 min, check the training run\") and are woken with their message when it is due, even after a restart. A paused session gets its reminders when you resume. A pill above the message box shows when the agent will wake up; click it to see or cancel reminders.")}
-        {feature("topOfMind", "Top of mind", "In long chats agents forget what they can do. Before each step they get at most three short cues for the capabilities that moment calls for (a tool for Office files, reminders, the reference library, a matching skill …), chosen from the session's own tools and skills by simple rules and, optionally, by a fast model. Cues go at the end of the context, so prompt caching keeps working.", () => (
+        {feature("topOfMind", "Top of mind", "In long chats agents forget what they can do. Before each step they get at most three short cues for the capabilities that moment calls for (a tool for Office files, reminders, the reference library, a matching skill …), chosen from the session's own tools and skills by simple rules and, optionally, by a fast model. When the rules found a skill only by its words, the first step of a message waits up to 6 s for the fast model to confirm it. Cues go at the end of the context, so prompt caching keeps working.", () => (
           <div style={{ display: "flex", "flex-direction": "column", gap: "6px" }}>
             <div style={{ display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}>
               <span style={muted}>Fast model (all sessions): {current().settings.topOfMindModel || "none, rules only"}</span>
@@ -102,6 +111,10 @@ function SettingsView(props: { ctx: Context; client: () => Client }) {
             <Show when={current().settings.topOfMindModel && current().topOfMindModel?.ok === false}>
               <span style={{ color: "#e03131" }}>Not working, so only the rules choose cues: {current().topOfMindModel!.error}. Choose another model, or None.</span>
             </Show>
+            <div style={{ display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}>
+              <span style={muted}>Load the hinted skill with the message for: {current().settings.autoLoadSkills.join(", ") || "no model (hints only)"}</span>
+              <ctx.ui.Button size="small" variant="ghost" onClick={() => void editAutoLoad()}>Edit…</ctx.ui.Button>
+            </div>
           </div>
         ))}
         {feature("documents", "Read Word, Excel, PowerPoint and PDF", "Adds read_document: agents read .docx, .xlsx, .pptx and .pdf files as text, by page, slide or sheet. Scanned pages without text are not supported (no OCR).")}

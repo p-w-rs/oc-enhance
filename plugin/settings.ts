@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 export const PLUGIN_ID = "oc-enhance"
-export const VERSION = "1.7.1"
+export const VERSION = "1.8.0"
 
 /** `$XDG_DATA_HOME/oc-enhance` unless configured. */
 export const dataDirectory = (configured?: string) => configured ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), PLUGIN_ID)
@@ -18,6 +18,11 @@ export interface Settings {
   readonly topOfMind: boolean
   /** "provider/model" of a fast model that helps choose the cues, shared by every session; "" for rules only. */
   readonly topOfMindModel: string
+  /**
+   * Models ("local/*", "*nemotron*") whose sessions get a strongly hinted skill loaded with the user's message instead
+   * of a hint to load it (small models often skip the hint). Empty: hints only.
+   */
+  readonly autoLoadSkills: readonly string[]
   /** read_document for Word, Excel, PowerPoint and PDF. */
   readonly documents: boolean
   /** search_project. */
@@ -28,7 +33,7 @@ export interface Settings {
   readonly terminalWrite: "allow" | "ask"
 }
 
-export const DEFAULTS: Settings = { notes: true, reminders: true, topOfMind: true, topOfMindModel: "", documents: true, search: true, terminals: true, terminalWrite: "allow" }
+export const DEFAULTS: Settings = { notes: true, reminders: true, topOfMind: true, topOfMindModel: "", autoLoadSkills: [], documents: true, search: true, terminals: true, terminalWrite: "allow" }
 const BOOLEANS = ["notes", "reminders", "topOfMind", "documents", "search", "terminals"] as const
 
 export function normalizeSettings(raw: unknown, base: Settings = DEFAULTS): Settings {
@@ -37,7 +42,25 @@ export function normalizeSettings(raw: unknown, base: Settings = DEFAULTS): Sett
   for (const key of BOOLEANS) if (typeof value[key] === "boolean") result[key] = value[key]
   if (value.terminalWrite === "allow" || value.terminalWrite === "ask") result.terminalWrite = value.terminalWrite
   if (typeof value.topOfMindModel === "string" && (value.topOfMindModel === "" || /^[^/\s]+\/\S+$/.test(value.topOfMindModel.trim()))) result.topOfMindModel = value.topOfMindModel.trim()
+  if (Array.isArray(value.autoLoadSkills)) {
+    const patterns = value.autoLoadSkills.filter((item): item is string => typeof item === "string").map(item => item.trim()).filter(item => item && item.length <= 200 && !/\s/.test(item))
+    result.autoLoadSkills = [...new Set(patterns)].slice(0, 20)
+  }
   return result as unknown as Settings
+}
+
+/**
+ * Whether a model ("provider/id") matches one of the patterns: `*` matches anything, `?` one character, case does not
+ * matter; a pattern without "/" also matches the model id alone ("*nemotron*" matches "local/nemotron-3.5").
+ */
+export function matchesModel(patterns: readonly string[], model: string): boolean {
+  const ref = model.toLowerCase(), id = ref.slice(ref.indexOf("/") + 1)
+  return patterns.some(pattern => {
+    const glob = pattern.trim().toLowerCase()
+    if (!glob) return false
+    const regex = new RegExp(`^${glob.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`)
+    return regex.test(ref) || (!glob.includes("/") && regex.test(id))
+  })
 }
 
 /** Settings in `<data>/settings.json`, shared by every OpenCode server and location on this computer. */

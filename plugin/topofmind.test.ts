@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, ruleCues, skillMatches, TopOfMind } from "./topofmind.js"
+import { asksForFacts, capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, requestText, ruleCues, skillMatches, storedSkills, TopOfMind } from "./topofmind.js"
 import { RESUME_PROMPT } from "./notes.js"
 
 const tools = {
@@ -204,6 +204,119 @@ test("a failing model is left alone for a while; test() records the result", asy
   assert.match(tom.health("p/gone")!.error!, /Model not found/)
   const ok = new TopOfMind({ generate: async () => '{"cues": []}', warn: () => {} })
   assert.equal((await ok.test(parseModelRef("p/fine")!)).ok, true)
+})
+
+test("names that are also something else need to be named as a thing to use, or other words of the skill", () => {
+  const named = capabilityIndex({}, [
+    { name: "odin", description: "The Odin language. Packages, compiler flags, foreign import of C libraries, procedures, defer." },
+    { name: "jai", description: "The Jai language. Declarations, casts, arrays, procedures, polymorphism, metaprogramming." },
+    { name: "dora", description: "dora-rs dataflows. Nodes, operators, YAML dataflow files, zero-copy shared memory." },
+    { name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces." },
+  ])
+  const cues = (text: string) => ruleCues(named, recent([user(text)])).filter(c => c.name.startsWith("skill:")).map(c => `${c.name.slice(6)}/${c.strong ? "load" : "ask"}`)
+  assert.deepEqual(cues("In Norse mythology, why did Odin give up an eye?"), ["odin/ask"], "a god: only the fast model may confirm it")
+  assert.deepEqual(cues("My colleague Jai is leaving the team next week."), ["jai/ask"])
+  assert.deepEqual(cues("Our DORA dashboard shows the change failure rate jumped."), ["dora/ask"])
+  assert.deepEqual(cues("How do I call a C library from Odin?"), ["odin/load"], "'from Odin': the language")
+  assert.deepEqual(cues("Odin code: why does defer run twice?"), ["odin/load"], "'Odin code'")
+  assert.deepEqual(cues("load the jai skill please"), ["jai/load"], "'load the jai skill'")
+  assert.deepEqual(cues("Jai polymorphism with metaprogramming: how do I bake a procedure?"), ["jai/load"], "other words of the skill")
+  assert.deepEqual(cues("Plot it with gnuplot"), ["gnuplot/load"], "other names are unchanged")
+})
+
+test("model-first: the first request of a message waits briefly for the model when a skill was found by words alone", async () => {
+  const many = capabilityIndex({}, [
+    { name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots, error bars, colorblind palettes." },
+    { name: "zenoh", description: "Zenoh pub/sub: key expressions, queryables, routers, scouting, QoS." },
+    ...["mcap", "odin", "opencv", "pixi", "iree", "tvm", "sel4", "jai"].map(name => ({ name, description: `The ${name} skill: build, debug and deploy ${name} programs.` })),
+  ])
+  const model = parseModelRef("p/m")!
+  const confirm = '{"cues": [{"name": "gnuplot", "why": "they want figures"}]}'
+  const weak = [user("Draw heatmaps with contours and violin plots for the results")]
+  const later = (ms: number, value: string) => new Promise<string>(resolve => setTimeout(() => resolve(value), ms))
+  // A quick model: its answer counts at the first request.
+  const quick = new TopOfMind({ generate: () => later(5, confirm), warn: () => {} })
+  assert.deepEqual((await quick.cuesWaiting("mf1", many, recent(weak), model)).map(c => `${c.name}/${c.strong}`), ["skill:gnuplot/true"])
+  // A slow model: the rules alone after the wait (a candidate is not shown), and its answer still counts later.
+  const slow = new TopOfMind({ generate: () => later(80, confirm), warn: () => {} })
+  assert.deepEqual((await slow.cuesWaiting("mf2", many, recent(weak), model, 10)).map(c => c.name), [])
+  await later(100, "")
+  assert.deepEqual((await slow.cuesWaiting("mf2", many, recent(weak), model, 10)).map(c => c.name), ["skill:gnuplot"], "next request")
+  // No word-matched skill: no wait, even with a model that never answers.
+  let asked = 0
+  const hung = new TopOfMind({ generate: () => { asked++; return new Promise<string>(() => {}) }, warn: () => {} })
+  const reminder = [user("Training takes about 40 minutes, check back on it")]
+  const result = await Promise.race([hung.cuesWaiting("mf3", index, recent(reminder), model), later(200, "hung")])
+  assert.notEqual(result, "hung", "no skill found by words: the request does not wait")
+  assert.equal(asked, 1, "the model is still asked in the background")
+  // Only the first request of a message waits.
+  const second = await Promise.race([hung.cuesWaiting("mf4", many, recent(weak), model, 50), later(400, "hung")])
+  assert.notEqual(second, "hung", "the first request waits at most its limit")
+  const third = await Promise.race([hung.cuesWaiting("mf4", many, recent([...weak, call("read")]), model, 5000), later(200, "hung")])
+  assert.notEqual(third, "hung", "later requests of the same message do not wait")
+})
+
+test("skills to load with a message: strong first hints, without using up the message's hints or asking twice", async () => {
+  const many = capabilityIndex({ library_search: { description: "Search the reference library." } }, [
+    { name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots, error bars, colorblind palettes." },
+    { name: "zenoh", description: "Zenoh pub/sub: key expressions, queryables, routers, scouting, QoS." },
+    ...["mcap", "odin", "opencv", "pixi"].map(name => ({ name, description: `The ${name} skill: build, debug and deploy ${name} programs.` })),
+  ])
+  const asked: string[] = []
+  const tom = new TopOfMind({ generate: async (_model, prompt) => { asked.push(prompt); return '{"cues": [{"name": "gnuplot", "why": "figures"}]}' }, warn: () => {} })
+  const model = parseModelRef("p/m")!
+  const text = "Draw heatmaps with contours and violin plots, error bars and colorblind palettes"
+  assert.deepEqual(await tom.skillsToLoad("sl", many, text, model), ["gnuplot"])
+  assert.deepEqual(await tom.skillsToLoad("sl2", many, "Draw heatmaps with contours and violin plots for the results", model), ["gnuplot"], "a candidate the model confirms")
+  assert.deepEqual(await tom.skillsToLoad("sl3", many, "Rename the variable x to y in main.ts", model), [])
+  assert.deepEqual(await new TopOfMind({ generate: async () => '{"cues": []}', warn: () => {} }).skillsToLoad("sl4", many, "Draw heatmaps with contours and violin plots for the results", model), [], "the model said no")
+  const before = asked.length
+  const first = tom.cues("sl", many, recent([user(text)]), model)
+  assert.deepEqual(first.map(c => c.name), ["skill:gnuplot"], "the hint is still shown at the first request")
+  assert.equal(asked.length, before, "the context request does not ask the model again")
+})
+
+test("loaded skills: their text is not the user's words, and they count as used", () => {
+  const loaded = '<skill_content name="gnuplot">\n# gnuplot\nheatmaps, contours, palettes …\n</skill_content>'
+  const separate = recent([{ role: "user", content: [{ type: "text", text: loaded }] }, user("Plot the frame times as a heatmap")])
+  assert.equal(separate.user, "Plot the frame times as a heatmap")
+  assert.ok(separate.used.has("skill:gnuplot"))
+  const together = recent([{ role: "user", content: [{ type: "text", text: "Plot the frame times as a heatmap" }, { type: "text", text: loaded }] }])
+  assert.equal(together.user, "Plot the frame times as a heatmap")
+  assert.ok(together.used.has("skill:gnuplot"))
+  assert.match(together.text, /\[skill gnuplot loaded\]/)
+  assert.doesNotMatch(together.text, /palettes/, "the skill's text stays out of the model's view of the conversation")
+  assert.deepEqual(ruleCues(index, together).filter(c => c.name === "skill:gnuplot"), [], "no hint to load it again")
+})
+
+test("skills a session's stored messages hold", () => {
+  assert.equal(storedSkills(undefined), undefined, "unreadable")
+  assert.equal(storedSkills({ error: "x" }), undefined)
+  const tool = (name: string, status: string, input: unknown) => ({ type: "tool", name, state: { status, input } })
+  const messages = [
+    { type: "skill", skill: "zenoh", name: "zenoh", text: "---\nname: zenoh" },
+    { type: "user", text: "hi", skills: [{ id: "pixi", name: "pixi" }] },
+    { type: "assistant", content: [tool("skill", "completed", { name: "mcap" }), tool("skill", "running", { id: "odin" }), tool("skill", "error", { name: "opencv" }), tool("skill", "streaming", '{"name":"gnu'), tool("read", "completed", { name: "dora" })] },
+  ]
+  assert.deepEqual([...storedSkills(messages)!].sort(), ["mcap", "odin", "pixi", "zenoh"])
+  assert.deepEqual([...storedSkills({ data: messages.slice(0, 1) })!], ["zenoh"])
+})
+
+test("a question for exact facts gets the reference library, after any skill", () => {
+  const names = (text: string, extra: unknown[] = []) => ruleCues(index, recent([user(text), ...extra])).map(cue => cue.name)
+  assert.deepEqual(names("Which config key sets the lease time in Zenoh 1.10, and what is its default?"), ["library_search"])
+  assert.deepEqual(names("Which option sets the contour levels for heatmaps in gnuplot 6.0?"), ["skill:gnuplot", "library_search"], "after the skill")
+  // The citation rule keeps its place among the rules; the agent still reads the skill to load first.
+  const cited = ruleCues(index, recent([user("What does the gnuplot 6 manual say about contour levels and heatmaps?")]))
+  assert.deepEqual(cited.map(cue => cue.name).sort(), ["library_search", "skill:gnuplot"])
+  assert.match(cueText(cited), /^Load this skill with the skill tool before you start .*\n- gnuplot: [^\n]*\n\nTop of mind .*\n- library_search: /)
+  assert.deepEqual(names("Fix the typo in the README title."), [])
+  assert.deepEqual(names("Training takes about 2.5 hours, check back on it"), ["reminder"], "'2.5 hours' is no version")
+  assert.ok(!names("Which flag turns on verbose output in pixi 0.84?", [call("library_search")]).includes("library_search"), "already searched for this message")
+  assert.ok(asksForFacts(requestText("In SDL 3.4, what does passing NULL as the path mean?")))
+  assert.ok(!asksForFacts(requestText("Use SDL 3.4 for the window.")), "not a question")
+  assert.ok(!asksForFacts(requestText("Can you review the PR?")), "a question, but not for exact facts")
+  assert.match(cueText(ruleCues(index, recent([user("What is the default value of the lease in Zenoh 1.10?")]))), /library_search: a question for exact facts/)
 })
 
 test("model answers are validated; refs and text formats", () => {
