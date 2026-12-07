@@ -425,6 +425,26 @@ test("hinted skills load with the message only for the models chosen in Settings
   await h.cleanup()
 })
 
+test("no hint to load a skill an earlier turn of the conversation already loaded", async () => {
+  const h = await host({ skills: [{ id: "gnuplot", name: "gnuplot", description: "Figures with gnuplot: heatmaps, contours, surfaces, violin plots, error bars." }] })
+  const tools = { skill: { description: "Load a skill." }, read: { description: "Read a file." } }
+  const later = { role: "user", content: [{ type: "text", text: "Now plot the memory use with gnuplot as a heatmap too" }] }
+  const loaded = [
+    { role: "user", content: [{ type: "text", text: "Plot the frame times with gnuplot as a heatmap" }] },
+    { role: "assistant", content: [{ type: "tool-call", id: "toolu_1", name: "skill", input: { id: "gnuplot" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "toolu_1", name: "skill", result: { type: "text", value: '<skill_content name="gnuplot">\n# gnuplot\n</skill_content>' } }] },
+    { role: "assistant", content: [{ type: "text", text: "Done." }] },
+  ]
+  const tail = async (sessionID: string, messages: unknown[]) => {
+    const input = { sessionID, system: [] as any[], messages: structuredClone(messages) as any[], tools }
+    await h.run("session.context", input)
+    return JSON.stringify(input.messages.slice(messages.length))
+  }
+  assert.match(await tail("fresh-1", [later]), /Load this skill with the skill tool before you start[^"]*gnuplot/, "a fresh session gets the hint")
+  assert.doesNotMatch(await tail("earlier-1", [...loaded, later]), /Load this skill/, "the skill's text is already in the conversation")
+  await h.cleanup()
+})
+
 test("a hinted skill the session already holds is not loaded with the message again", async () => {
   const skillMessage = { type: "skill", skill: "gnuplot", name: "gnuplot", text: "---\nname: gnuplot\n…" }
   const call = (status: string) => ({ type: "assistant", content: [{ type: "tool", name: "skill", state: { status, input: { name: "gnuplot" } } }] })

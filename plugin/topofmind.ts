@@ -41,6 +41,8 @@ export interface Recent {
   readonly activity: string
   /** Capabilities used since the latest user message ("read_document", "skill:pixi"). */
   readonly used: ReadonlySet<string>
+  /** Skills whose text is anywhere in the visible conversation ("skill:pixi", lowercase): no hint to load them. */
+  readonly loaded?: ReadonlySet<string>
   /** Tool calls in the whole visible conversation. */
   readonly calls: number
 }
@@ -66,7 +68,41 @@ const NOTICE = /^\s*(<(reminder|background-result|conversation-checkpoint)\b|Res
 // A skill's text loaded with a message or by the skill tool: not the user's words, but a sign the skill is in use.
 const SKILL_BLOCK = /<skill_content\b[^>]*>[\s\S]*?(<\/skill_content>|$)/g
 const SKILL_NAME = /<skill_content\b[^>]*\bname="([^"]+)"/g
+const SKILL_SHOWN = /<skill_content\b[^>]*\bname="([^"]+)"/
 const userText = (content: unknown) => textOf(content).replace(SKILL_BLOCK, " ").trim()
+/** How a skill is named in the sets of loaded skills: its id, or its display name ("OpenCode" for opencode). */
+const skillKey = (name: string) => `skill:${name.trim().toLowerCase().replace(/\s+/g, "-")}`
+/** A capability the conversation has: used since the latest user message, or a skill whose text it holds. */
+const inUse = (recent: Recent, name: string) => recent.used.has(name) || !!recent.loaded?.has(name.toLowerCase())
+
+/** A message's first text (a skill's file comes as one text part; no need to join a long message's parts). */
+const firstText = (content: unknown): string => {
+  if (typeof content === "string") return content
+  const part = Array.isArray(content) ? content.find(item => typeof (item as { text?: unknown })?.text === "string") : undefined
+  return part ? (part as { text: string }).text : ""
+}
+
+/** The text of a tool result (empty for an error). */
+const resultText = (result: unknown): string => {
+  if (typeof result === "string") return result
+  const value = result as { type?: unknown; value?: unknown } | undefined
+  if (!value || value.type === "error") return ""
+  if (typeof value.value === "string") return value.value
+  if (Array.isArray(value.value)) return value.value.map(part => typeof (part as { text?: unknown })?.text === "string" ? (part as { text: string }).text : "").join("\n")
+  return ""
+}
+
+/**
+ * The skill (key) a message is when it is a skill's own file, front matter first: how OpenCode's "Activate skill"
+ * puts a skill into the conversation. Only for skills the session has (`known`), so a pasted file stays the user's.
+ */
+function activatedSkill(text: string, known: ReadonlySet<string>): string | undefined {
+  if (!known.size) return undefined
+  const head = /^\s*---\r?\n([\s\S]{0,8000}?)\r?\n---[ \t]*(\r?\n|$)/.exec(text)?.[1]
+  const name = head && /^description:/m.test(head) ? /^name:[ \t]*["']?([^"'\r\n]+?)["']?[ \t]*$/m.exec(head)?.[1] : undefined
+  const key = name ? skillKey(name) : undefined
+  return key && known.has(key) ? key : undefined
+}
 
 /** The key of a user message: cues, counts and the fast model's answer belong to one message. */
 export const messageKey = (user: string) => `${user.length}:${user.slice(0, 200)}`
@@ -111,13 +147,18 @@ export function storedSkills(messages: unknown): Set<string> | undefined {
   return skills
 }
 
-/** Reads the request's messages (OpenCode's model messages: user, assistant with tool calls, tool results). */
-export function recent(messages: unknown): Recent {
+/**
+ * Reads the request's messages (OpenCode's model messages: user, assistant with tool calls, tool results). `skills`:
+ * the session's skill ids, to recognize a skill OpenCode's own skill action added (its file, not the user's words).
+ */
+export function recent(messages: unknown, skills: Iterable<string> = []): Recent {
   const list = Array.isArray(messages) ? messages as { role?: string; content?: unknown }[] : []
+  const known = new Set([...skills].map(skillKey))
+  const activated = list.map(message => message.role === "user" ? activatedSkill(firstText(message.content), known) : undefined)
   let lastUser = -1
   for (let index = list.length - 1; index >= 0; index--) {
     const message = list[index]!
-    if (message.role === "user" && userText(message.content) && !NOTICE.test(userText(message.content))) { lastUser = index; break }
+    if (message.role === "user" && !activated[index] && userText(message.content) && !NOTICE.test(userText(message.content))) { lastUser = index; break }
   }
   const used = new Set<string>()
   let calls = 0
@@ -139,13 +180,39 @@ export function recent(messages: unknown): Recent {
     while (from > 0 && list[from - 1]!.role === "user") from--
     for (const message of list.slice(from)) for (const match of textOf(message.content).matchAll(SKILL_NAME)) used.add(`skill:${match[1]}`)
   }
+  // Skills whose text is anywhere in the visible conversation (a compaction drops it): skill tool results, skills that
+  // came with a message, and skills OpenCode's own skill action added. They need no hint to load them again.
+  const loaded = new Set(activated.filter((key): key is string => !!key))
+  const loadCalls = new Map<string, string>()
+  for (const message of list) {
+    if (!Array.isArray(message.content)) {
+      if (message.role === "user") for (const match of textOf(message.content).matchAll(SKILL_NAME)) loaded.add(skillKey(match[1]!))
+      continue
+    }
+    for (const part of message.content as Record<string, unknown>[]) {
+      if (part.type === "tool-call" && part.name === "skill") {
+        const input = part.input as Record<string, unknown> | undefined
+        const id = input?.name ?? input?.id
+        if (typeof id === "string" && typeof part.id === "string") loadCalls.set(part.id, id)
+      } else if (part.type === "tool-result" && part.name === "skill") {
+        const shown = SKILL_SHOWN.exec(resultText(part.result))?.[1]
+        if (!shown) continue
+        loaded.add(skillKey(shown))
+        const id = typeof part.id === "string" ? loadCalls.get(part.id) : undefined
+        if (id) loaded.add(skillKey(id))
+      } else if (message.role === "user" && typeof part.text === "string") {
+        for (const match of part.text.matchAll(SKILL_NAME)) loaded.add(skillKey(match[1]!))
+      }
+    }
+  }
   const user = lastUser >= 0 ? userText(list[lastUser]!.content) : ""
-  const last = list.slice(-12).filter(message => message.role !== "system")
-  // A loaded skill's text is a line in the conversation, not pages of it.
-  const brief = (content: unknown) => textOf(content).replace(SKILL_BLOCK, block => `[skill ${(/\bname="([^"]+)"/.exec(block) ?? [])[1] ?? "?"} loaded]`)
-  const text = last.map(message => `${message.role}: ${brief(message.content)}`).join("\n")
-  const activity = last.filter(message => message.role !== "user" || NOTICE.test(textOf(message.content))).map(message => brief(message.content)).join("\n")
-  return { user, text: text.slice(-6000), activity: activity.slice(-3000), used, calls }
+  const last = list.map((message, index) => ({ message, activated: activated[index] })).slice(-12).filter(({ message }) => message.role !== "system")
+  // A loaded skill's text is a line in the conversation, not pages of it (tool results show it with escaped quotes).
+  const brief = ({ message, activated }: { message: { content?: unknown }; activated?: string }) => activated ? `[skill ${activated.slice(6)} loaded]`
+    : textOf(message.content).replace(SKILL_BLOCK, block => `[skill ${(/\bname=\\?"([^"\\]+)/.exec(block) ?? [])[1] ?? "?"} loaded]`)
+  const text = last.map(entry => `${entry.message.role}: ${brief(entry)}`).join("\n")
+  const activity = last.filter(({ message }) => message.role !== "user" || NOTICE.test(textOf(message.content))).map(brief).join("\n")
+  return { user, text: text.slice(-6000), activity: activity.slice(-3000), used, loaded, calls }
 }
 
 interface Rule { readonly name: string; readonly when: (recent: Recent) => boolean; readonly why: string }
@@ -395,11 +462,11 @@ const FACTS_WHY = "a question for exact facts (a version, default, name or numbe
  */
 export function ruleCues(index: readonly Capability[], recent: Recent): Cue[] {
   const available = new Set(index.map(item => item.name))
-  const cues: Cue[] = RULES.filter(rule => available.has(rule.name) && !recent.used.has(rule.name) && rule.when(recent)).map(rule => ({ name: rule.name, why: rule.why, source: "rule" as const, ...(rule.name.startsWith("skill:") && { strong: true }) }))
+  const cues: Cue[] = RULES.filter(rule => available.has(rule.name) && !inUse(recent, rule.name) && rule.when(recent)).map(rule => ({ name: rule.name, why: rule.why, source: "rule" as const, ...(rule.name.startsWith("skill:") && { strong: true }) }))
   if (recent.user) {
     const long = contentWords(requestText(recent.user)).size > DISCUSSION
     for (const match of skillMatches(index, recent.user)) {
-      if (recent.used.has(match.name) || cues.some(cue => cue.name === match.name)) continue
+      if (inUse(recent, match.name) || cues.some(cue => cue.name === match.name)) continue
       const skill = index.find(item => item.name === match.name)!
       const shown = match.strong && !(match.named && long)
       cues.push({ name: skill.name, why: skill.summary.slice(0, 140), source: "rule", ...(shown ? { strong: true } : { candidate: true }), ...(!match.named && { matched: true }) })
@@ -589,7 +656,7 @@ export class TopOfMind {
       merged.set(cue.name, yes && (cue.candidate || cue.matched) ? { name: cue.name, why: cue.why, source: "rule", strong: true } : cue)
     }
     const allowed = familyFilter(index, unquoted(recent.user ?? ""))
-    for (const cue of answer?.cues ?? []) if (!merged.has(cue.name) && !recent.used.has(cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
+    for (const cue of answer?.cues ?? []) if (!merged.has(cue.name) && !inUse(recent, cue.name) && (!cue.name.startsWith("skill:") || allowed(cue.name))) merged.set(cue.name, cue)
     const chosen = [...merged.values()].filter(cue => (state.shown.get(cue.name) ?? 0) < 2).slice(0, 3)
     if (!count) return chosen
     for (const cue of chosen) state.shown.set(cue.name, (state.shown.get(cue.name) ?? 0) + 1)

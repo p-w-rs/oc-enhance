@@ -414,7 +414,7 @@ export function createPlugin(): Plugin.Plugin {
               const tools = input.tools as Record<string, { description?: string }>
               if (current.autoLoadSkills.length) remember(input.sessionID, { tools, loaded: loadedSkills(input.messages), ...((model => model && { model })(modelName((input as { model?: unknown }).model))) })
               const index = capabilityIndex(tools, "skill" in tools ? await skillsFor(input.sessionID) : [])
-              let recent = recentOf(input.messages)
+              let recent = recentOf(input.messages, index.filter(item => item.kind === "skill").map(item => item.name.slice("skill:".length)))
               // Skills loaded with this message need no hint to load them.
               const loadedWith = attached.get(input.sessionID)
               if (loadedWith && loadedWith.key === messageKey(recent.user)) recent = { ...recent, used: new Set([...recent.used, ...[...loadedWith.skills].map(id => `skill:${id}`)]) }

@@ -302,6 +302,52 @@ test("skills a session's stored messages hold", () => {
   assert.deepEqual([...storedSkills({ data: messages.slice(0, 1) })!], ["zenoh"])
 })
 
+test("a skill already in the conversation gets no hint to load it again", async () => {
+  // The shapes OpenCode 2.4.5 sends: a skill tool call, its result in a tool message, then a later user message.
+  const loadCall = (id: string, callID = "toolu_1") => ({ role: "assistant", content: [{ type: "reasoning", text: "" }, { type: "tool-call", id: callID, name: "skill", input: { id } }] })
+  const loadResult = (result: unknown, callID = "toolu_1") => ({ role: "tool", content: [{ type: "tool-result", id: callID, name: "skill", result }] })
+  const shown = (name: string) => ({ type: "text", value: `<skill_content name="${name}">\n# Skill: ${name}\n\nheatmaps, contours, palettes …\n</skill_content>` })
+  const answer = { role: "assistant", content: [{ type: "text", text: "Here is the heatmap." }] }
+  const later = user("Now plot the memory use with gnuplot as a heatmap too")
+  const skillNames = (r: ReturnType<typeof recent>) => ruleCues(index, r).filter(c => c.name.startsWith("skill:")).map(c => c.name)
+  assert.deepEqual(skillNames(recent([later])), ["skill:gnuplot"], "a fresh session still gets the hint")
+  const earlier = recent([user("Plot the frame times with gnuplot as a heatmap"), loadCall("gnuplot"), loadResult(shown("gnuplot")), answer, later])
+  assert.ok(earlier.loaded?.has("skill:gnuplot"))
+  assert.equal(earlier.user, "Now plot the memory use with gnuplot as a heatmap too")
+  assert.deepEqual(skillNames(earlier), [], "loaded in an earlier turn: its text is still in the conversation")
+  assert.deepEqual(earlier.used.size, 0, "nothing used since the latest message (the fast model sees the same as before)")
+  assert.match(earlier.text, /\[skill gnuplot loaded\]/)
+  assert.doesNotMatch(earlier.text, /palettes/, "the skill's text stays out of the fast model's view")
+  const failed = recent([user("Plot the frame times with gnuplot"), loadCall("gnuplot"), loadResult({ type: "error", value: "Skill not found" }), answer, later])
+  assert.deepEqual(skillNames(failed), ["skill:gnuplot"], "a load that failed loaded nothing")
+  const byName = recent([user("Plot it"), loadCall("gnu-x", "t2"), loadResult(shown("gnuplot"), "t2"), answer, later])
+  assert.deepEqual(skillNames(byName), [], "the name the skill's text shows counts too")
+  // OpenCode's own skill action adds the skill's file as a message: not the user's words, but the skill is there.
+  const file = { role: "user", content: [{ type: "text", text: "---\nname: gnuplot\ndescription: Make excellent figures with gnuplot 6.\n---\n\n# gnuplot\nheatmaps, contours, palettes …" }] }
+  const activated = recent([file, later], ["gnuplot", "pixi"])
+  assert.equal(activated.user, "Now plot the memory use with gnuplot as a heatmap too")
+  assert.deepEqual(skillNames(activated), [])
+  assert.match(activated.text, /^user: \[skill gnuplot loaded\]/)
+  const resumed = recent([user("hello"), answer, file], ["gnuplot"])
+  assert.equal(resumed.user, "hello", "a skill activated as the last message is not the request")
+  assert.equal(recent([file, later]).loaded?.has("skill:gnuplot"), false, "only for skills the session has")
+  const pasted = recent([user("---\nname: my-notes\ndescription: what I tried\n---\nPlot the frame times with gnuplot")], ["gnuplot"])
+  assert.match(pasted.user, /^---\nname: my-notes/, "a pasted file that is no skill of the session stays the user's words")
+  assert.deepEqual(skillNames(pasted), ["skill:gnuplot"])
+  // A skill that came with an earlier message, named by its display name.
+  const withOpencode = capabilityIndex({ skill: {} }, [{ name: "opencode", description: "Questions about OpenCode itself: config, plugins, agents, skills." }])
+  const mentioned = recent([{ role: "user", content: [{ type: "text", text: "Explain the config" }, { type: "text", text: '<skill_content name="OpenCode">\n# OpenCode\n…\n</skill_content>' }] }, answer, user("How do I configure OpenCode plugins in the opencode skill's way?")], ["opencode"])
+  assert.ok(mentioned.loaded?.has("skill:opencode"))
+  assert.deepEqual(ruleCues(withOpencode, mentioned).map(c => c.name), [])
+  // The fast model's suggestion of a skill already there is dropped as well.
+  const tom = new TopOfMind({ generate: async () => '{"cues": [{"name": "gnuplot", "why": "figures"}, {"name": "reminder", "why": "the render takes an hour"}]}', warn: () => {} })
+  const model = parseModelRef("p/m")!
+  const quiet = [user("Plot it"), loadCall("gnuplot"), loadResult(shown("gnuplot")), answer, user("Render the report for the review")]
+  await tom.cuesWaiting("loaded-1", index, recent(quiet), model)
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(tom.cues("loaded-1", index, recent(quiet), model).map(c => c.name), ["reminder"])
+})
+
 test("a question for exact facts gets the reference library, after any skill", () => {
   const names = (text: string, extra: unknown[] = []) => ruleCues(index, recent([user(text), ...extra])).map(cue => cue.name)
   assert.deepEqual(names("Which config key sets the lease time in Zenoh 1.10, and what is its default?"), ["library_search"])
