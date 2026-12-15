@@ -303,7 +303,7 @@ test("skills a session's stored messages hold", () => {
 })
 
 test("a skill already in the conversation gets no hint to load it again", async () => {
-  // The shapes OpenCode 2.4.5 sends: a skill tool call, its result in a tool message, then a later user message.
+  // The shapes OpenCode 2.5.1 sends: a skill tool call, its result in a tool message, then a later user message.
   const loadCall = (id: string, callID = "toolu_1") => ({ role: "assistant", content: [{ type: "reasoning", text: "" }, { type: "tool-call", id: callID, name: "skill", input: { id } }] })
   const loadResult = (result: unknown, callID = "toolu_1") => ({ role: "tool", content: [{ type: "tool-result", id: callID, name: "skill", result }] })
   const shown = (name: string) => ({ type: "text", value: `<skill_content name="${name}">\n# Skill: ${name}\n\nheatmaps, contours, palettes …\n</skill_content>` })

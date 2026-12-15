@@ -1,6 +1,6 @@
 {
   "name": "oc-enhance",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
@@ -54,7 +54,7 @@
     "unpdf": "2.1.0"
   },
   "devDependencies": {
-    "@opencode/plugin": "2.4.5",
+    "@opencode/plugin": "2.5.1",
     "@types/node": "24.10.0",
     "solid-js": "1.9.18",
     "tsx": "4.20.6",
