@@ -9,6 +9,8 @@ const output = {} as const
 export const Terminals = {
   id: "oc-enhance.terminals",
   methods: {
+    // A window's long poll for requests nobody claimed yet (Desktop windows may not receive plugin RPC events).
+    next: { input: { type: "object" }, output },
     claim: { input: { type: "object", properties: { id: { type: "string", minLength: 1, maxLength: 100 } }, required: ["id"], additionalProperties: false }, output },
     respond: {
       input: {

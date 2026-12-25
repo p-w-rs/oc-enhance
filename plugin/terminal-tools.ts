@@ -17,18 +17,45 @@ const summary = (info: TerminalInfo, active?: string) => ({
   size: `${info.size.cols}x${info.size.rows}`, ...(info.id === active && { mostRecent: true }),
 })
 
+const SHARED = Symbol.for("oc-enhance.terminal-relay")
+interface SharedRelay { relay: RelayBackend; emitters: Set<(request: { id: string; operation: unknown }) => Promise<void>>; users: number }
+
+/** The process-wide relay every plugin copy uses; events go out through any copy that is still loaded. */
+function sharedRelay(): SharedRelay {
+  const global = globalThis as Record<symbol, SharedRelay | undefined>
+  let shared = global[SHARED]
+  if (!shared) {
+    const emitters = new Set<(request: { id: string; operation: unknown }) => Promise<void>>()
+    shared = { emitters, users: 0, relay: new RelayBackend(async request => { const first = [...emitters][0]; if (first) await first(request) }) }
+    global[SHARED] = shared
+  }
+  shared.users++
+  return shared
+}
+
 /** Registers the terminal tools and the GUI registration RPC. Returns their disposers. */
 export async function installTerminals(ctx: Plugin.Context, options: TerminalOptions, backend?: TerminalBackend): Promise<{ dispose(): Promise<void> }[]> {
   const registrations: { dispose(): Promise<void> }[] = []
+  // OpenCode runs one copy of the plugin per folder, and a Desktop window may ask any of them: every copy in this
+  // process shares one relay, so a request made in one folder is found by a window polling another.
   let relay: RelayBackend | undefined
   const rpc = await ctx.rpc.register(Terminals, {
+    next: async (input, call) => ({ requests: relay ? await relay.next((input as { waitMs?: number }).waitMs ?? 0, (call as { signal?: AbortSignal } | undefined)?.signal) : [] }),
     claim: async input => relay ? relay.claim((input as { id: string }).id) : { ok: false },
     respond: async input => relay ? relay.respond(input as { id: string; ok: boolean; result?: unknown; error?: string }) : { accepted: false },
   })
   registrations.push(rpc)
   if (!backend) {
-    relay = new RelayBackend(request => rpc.events.emit("request", request as never))
-    registrations.push({ dispose: async () => relay!.dispose() })
+    const shared = sharedRelay()
+    const emit = (request: { id: string; operation: unknown }) => rpc.events.emit("request", request as never)
+    shared.emitters.add(emit)
+    relay = shared.relay
+    registrations.push({
+      dispose: async () => {
+        shared.emitters.delete(emit)
+        if (--shared.users === 0) { shared.relay.dispose(); delete (globalThis as Record<symbol, unknown>)[SHARED] }
+      },
+    })
   }
   const bridge = backend ?? relay!
 

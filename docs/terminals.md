@@ -1,7 +1,7 @@
 # Shared terminals
 
 On by default; turn it off in **Settings → Enhance**. Agents can see and use the session's terminal tabs in
-the Review pane, so you and the agent can share an interactive shell: you start
+the session's terminal panel, so you and the agent can share an interactive shell: you start
 something, the agent reads it; the agent types, you watch and can take over at any
 time.
 
@@ -9,10 +9,10 @@ time.
 
 | Tool | What it does |
 |---|---|
-| `terminal_list` | The session's terminals (yours from the Review pane and ones the agent opened): title, directory, what is running |
+| `terminal_list` | The session's terminals (yours and ones the agent opened): title, directory, what is running |
 | `terminal_read` | The last lines of a terminal's screen and scrollback (default: the most recently active terminal) |
 | `terminal_write` | Types text, named keys (`enter`, `tab`, `escape`, arrows, `ctrl-c`, …) and optionally Enter, then returns the screen once output settles |
-| `terminal_open` | Opens a new terminal in the session (shown in the Review pane), optionally running a program |
+| `terminal_open` | Opens a new terminal in the session (shown in the session's terminal panel), optionally running a program |
 
 Terminals of the agent's session and its parent sessions are included (subagents
 see their parent's terminals).
@@ -32,13 +32,12 @@ Desktop app: the agent's tool sends a request; one open Desktop window claims it
 (so it runs exactly once, even with several windows), performs it with its own
 client and returns the result. Without a Desktop window open, the tools say so.
 
-Only the controlling attachment of a terminal can type. To type, the window takes
-control of the terminal for a moment, sends the keys, and detaches; control
-returns to your tab, which keeps working as before. Everything typed is visible
-in the tab.
+The window reads a terminal's screen from the server and types through the app's
+own terminal service, so your tab keeps working as before. Everything typed is
+visible in the tab. New terminals open in the session's terminal panel.
 
-Verified with OpenCode Desktop (isolated profile; last checked on 2.2.6, and the plugin's terminal API is
-unchanged in 2.4.3): user input, agent read, agent write in the same tab, user input again afterwards.
+The Desktop part uses OpenCode Desktop's plugin API (contract 1.22, OpenCode Desktop 2.6), which asks you once to
+allow it to call oc-enhance on the server and to use terminals.
 
 ## Limits
 

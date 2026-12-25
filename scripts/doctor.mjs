@@ -13,7 +13,7 @@ await check("platform", async () => {
   if (!["darwin", "linux"].includes(process.platform)) throw new Error(`unsupported: ${process.platform}`)
   return `${platformKey()}, node ${process.versions.node}`
 })
-await check("GUI bundle built", async () => { await access(join(root, "dist", "gui-experimental.cjs")); return "dist/gui-experimental.cjs" })
+await check("Desktop part", async () => { await access(join(root, "gui", "plugin.toml")); return "gui/plugin.toml" })
 await check("settings", async () => JSON.stringify((await SettingsStore.open(dataDirectory())).current()))
 await check("meaning-based search", async () => {
   const status = await new Backend(join(dataDirectory(), "search")).status()

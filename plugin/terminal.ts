@@ -161,7 +161,8 @@ export const NO_DESKTOP = "Shared terminals are run by the OpenCode Desktop app,
 
 /** Server side: relays operations to a Desktop window and waits for its answer. */
 export class RelayBackend implements TerminalBackend {
-  #pending = new Map<string, { claimed: boolean; resolve(value: unknown): void; reject(error: Error): void; claimTimer: ReturnType<typeof setTimeout>; doneTimer: ReturnType<typeof setTimeout> }>()
+  #pending = new Map<string, { operation: Operation; claimed: boolean; resolve(value: unknown): void; reject(error: Error): void; claimTimer: ReturnType<typeof setTimeout>; doneTimer: ReturnType<typeof setTimeout> }>()
+  #waiters = new Set<() => void>()
   #counter = 0
   constructor(private readonly emit: (request: { id: string; operation: Operation }) => Promise<void>, private readonly timeouts = { claimMs: 4000, doneMs: 60_000 }) {}
 
@@ -170,12 +171,31 @@ export class RelayBackend implements TerminalBackend {
     return new Promise<T>((resolve, reject) => {
       const fail = (error: Error) => { const entry = this.#pending.get(id); if (!entry) return; clearTimeout(entry.claimTimer); clearTimeout(entry.doneTimer); this.#pending.delete(id); reject(error) }
       this.#pending.set(id, {
-        claimed: false, resolve: resolve as (value: unknown) => void, reject,
+        operation, claimed: false, resolve: resolve as (value: unknown) => void, reject,
         claimTimer: setTimeout(() => { if (!this.#pending.get(id)?.claimed) fail(new Error(NO_DESKTOP)) }, this.timeouts.claimMs),
         doneTimer: setTimeout(() => fail(new Error("The Desktop app did not finish the terminal operation in time")), this.timeouts.doneMs),
       })
-      this.emit({ id, operation }).catch(error => fail(error instanceof Error ? error : new Error(String(error))))
+      for (const wake of [...this.#waiters]) wake()
+      this.emit({ id, operation }).catch(() => { /* Windows that wait with `next` still get it. */ })
     })
+  }
+
+  /** Requests no window has claimed yet. */
+  unclaimed(): { id: string; operation: Operation }[] {
+    return [...this.#pending].filter(([, entry]) => !entry.claimed).map(([id, entry]) => ({ id, operation: entry.operation }))
+  }
+
+  /** Waits up to `waitMs` for an unclaimed request (a window's long poll), then returns the unclaimed ones. */
+  async next(waitMs: number, signal?: AbortSignal): Promise<{ id: string; operation: Operation }[]> {
+    if (!this.unclaimed().length && waitMs > 0 && !signal?.aborted) {
+      await new Promise<void>(resolve => {
+        const done = () => { clearTimeout(timer); this.#waiters.delete(done); signal?.removeEventListener("abort", done); resolve() }
+        const timer = setTimeout(done, waitMs)
+        this.#waiters.add(done)
+        signal?.addEventListener("abort", done, { once: true })
+      })
+    }
+    return this.unclaimed()
   }
 
   /** The first window to claim a request runs it; later claims are refused. */
@@ -202,5 +222,8 @@ export class RelayBackend implements TerminalBackend {
   create(sessionID: string, input: CreateInput) { return this.#run<TerminalInfo>({ op: "create", sessionID, input }) }
   async write(id: string, data: string) { await this.#run({ op: "write", id, data }) }
 
-  dispose(): void { for (const [id] of this.#pending) this.respond({ id, ok: false, error: "oc-enhance is shutting down" }) }
+  dispose(): void {
+    for (const wake of [...this.#waiters]) wake()
+    for (const [id, entry] of this.#pending) { entry.claimed = true; this.respond({ id, ok: false, error: "oc-enhance is shutting down" }) }
+  }
 }

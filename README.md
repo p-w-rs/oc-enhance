@@ -11,7 +11,7 @@ macOS and Linux; the current OpenCode (2.5.1) and Pixi.
 | **Top of mind** | At most three short cues for the capabilities the moment calls for, from the session's own tools and skills: a skill you name or a request clearly matches, a Word file to read, a long job to wait for, a question for exact facts. Simple rules decide; weaker matches are shown only when an optional fast model (Settings → Enhance) confirms them. See [Top of mind](#top-of-mind). |
 | **Documents** | `read_document`: Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF as text, by paragraph range, sheet, slide or page. OpenCode's own reader handles text, code, images and PDFs, but not Office files. |
 | **Project search** | `search_project`: find where something is described or implemented when you don't know the exact words, across code and documents; one passage per file with its location. Keyword ranking works out of the box; meaning-based ranking after a one-time download. |
-| **Shared terminals** | `terminal_list`, `terminal_read`, `terminal_write`, `terminal_open`: agents use the terminals in the Review pane with you (Desktop). See [shared terminals](docs/terminals.md). |
+| **Shared terminals** | `terminal_list`, `terminal_read`, `terminal_write`, `terminal_open`: agents use the session's terminals with you (Desktop). See [shared terminals](docs/terminals.md). |
 
 Since 1.4.0, Pixi know-how is its own plugin, [oc-pixi](https://github.com/p-w-rs/oc-pixi), so you can install it or leave it out.
 
@@ -162,7 +162,7 @@ pixi run --locked install-dev      # point your OpenCode config at this checkout
 pixi run desktop-dev start         # macOS: the installed Desktop app with an isolated profile loading this checkout
 ```
 
-Layout: `plugin/index.ts` (server plugin), `plugin/gui.tsx` (Pause pill, commands, Settings page, terminal relay),
+Layout: `plugin/index.ts` (server plugin), `gui/` (Desktop part: Pause and reminder pills, Settings page, terminal relay),
 `plugin/notes.ts`, `plugin/documents.ts` + `plugin/doc-worker.mjs`, `plugin/search.ts` + `plugin/backend.ts`,
 `plugin/terminal*.ts`, `plugin/reminders.ts`, `plugin/procs.ts`, `scripts/` (installer, doctor, smoke test).
 

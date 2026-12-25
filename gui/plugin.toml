@@ -1,0 +1,16 @@
+#:schema ../node_modules/@opencode/plugin-gui/gui-experimental/plugin.schema.json
+id = "oc-enhance"
+name = "Enhance"
+version = "1.9.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Pause and Resume, reminders above the message box, shared terminals for agents, and the Enhance settings"
+capabilities = ["server-rpc", "terminal"]
+license = "UNLICENSED"
+
+[[settings_search]]
+id = "enhance"
+page = "enhance"
+title = "Enhance"
+description = "Pause and Resume, reminders, top of mind, documents, project search, shared terminals"
+keywords = "oc-enhance pause resume notes handoff documents word excel powerpoint pdf search terminals reminders timers"
