@@ -95,6 +95,7 @@ the context. Cues follow these rules:
   about it: most of its technical words belong to that one skill. Such a cue asks the agent to load the skill before
   it starts. A skill name that is also something else (Odin, Genesis, Dora, Jai, TVM) counts only when it is named as
   a thing to use ("in Odin", "Odin code", "load the jai skill") or comes with other words of the skill.
+  A skill file may have a `keywords:` line in its front matter: more words to match, without a longer description.
 - **A tool** is suggested for moments that are easy to recognize: a Word or PDF file to read, a job that takes an hour
   (a reminder instead of sleeping), a request for exact sources or a question for exact facts (a setting by name, a
   default, a versioned product, a named document, a number: the reference library, after any skill), "where in this

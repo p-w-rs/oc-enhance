@@ -10,7 +10,7 @@
 // fixed at its first request (no weaker ones fill in later), each is shown at most twice, and the fast model's answer
 // counts only for the message it was asked about.
 
-export interface Capability { readonly name: string; readonly kind: "tool" | "skill"; readonly summary: string; /** The full description (skills), for matching. */ readonly detail?: string }
+export interface Capability { readonly name: string; readonly kind: "tool" | "skill"; readonly summary: string; /** The full description and keywords (skills), for matching. */ readonly detail?: string }
 export interface Cue {
   readonly name: string
   readonly why: string
@@ -24,12 +24,22 @@ export interface Cue {
 }
 
 /** One line per capability: the tool's or skill's own description, first sentence. */
-export function capabilityIndex(tools: Record<string, { description?: string }> | undefined, skills: readonly { name: string; description?: string }[] = []): Capability[] {
+export function capabilityIndex(tools: Record<string, { description?: string }> | undefined, skills: readonly { name: string; description?: string; keywords?: string }[] = []): Capability[] {
   const first = (text = "") => { const line = text.replace(/\s+/g, " ").trim(); const end = line.search(/(?<=[.!?])\s/); return (end > 0 ? line.slice(0, end) : line).slice(0, 180) }
   return [
     ...Object.entries(tools ?? {}).filter(([name]) => name !== "skill").map(([name, tool]) => ({ name, kind: "tool" as const, summary: first(tool.description) })),
-    ...skills.map(skill => ({ name: `skill:${skill.name}`, kind: "skill" as const, summary: first(skill.description), detail: (skill.description ?? "").replace(/\s+/g, " ").slice(0, 2000) })),
+    ...skills.map(skill => ({ name: `skill:${skill.name}`, kind: "skill" as const, summary: first(skill.description), detail: `${skill.description ?? ""} ${skill.keywords ?? ""}`.replace(/\s+/g, " ").trim().slice(0, 4000) })),
   ]
+}
+
+/**
+ * The `keywords:` line of a skill's front matter: terms for matching only. The description goes to the model with every
+ * request, so it stays short; the keywords do not.
+ */
+export function skillKeywords(content: unknown): string | undefined {
+  if (typeof content !== "string") return undefined
+  const head = /^\s*---\r?\n([\s\S]{0,8000}?)\r?\n---[ \t]*(\r?\n|$)/.exec(content)?.[1]
+  return head ? /^keywords:[ \t]*(\S.*)$/m.exec(head)?.[1]?.trim() : undefined
 }
 
 export interface Recent {

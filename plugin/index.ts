@@ -7,7 +7,7 @@ import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, fitNotes, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
-import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, storedSkills, TopOfMind } from "./topofmind.js"
+import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, skillKeywords, storedSkills, TopOfMind } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex, pruneIndexes } from "./search.js"
@@ -87,15 +87,18 @@ export function createPlugin(): Plugin.Plugin {
           },
           warn,
         })
-        const skillCache = new Map<string, { at: number; skills: { name: string; description?: string }[] }>()
+        const skillCache = new Map<string, { at: number; skills: { name: string; description?: string; keywords?: string }[] }>()
         const skillsFor = async (sessionID: string) => skillsIn((await ctx.session.get({ sessionID: sessionID as never })).location.directory as string)
         const skillsIn = async (directory: string) => {
           const cached = skillCache.get(directory)
           if (cached && Date.now() - cached.at < 60_000) return cached.skills
           const raw = await (ctx.skill as unknown as { list(input: unknown): Promise<unknown> }).list({ location: { directory } }).catch(() => [])
-          const list = (Array.isArray(raw) ? raw : (raw as { data?: unknown[] })?.data ?? []) as { name?: string; id?: string; description?: string }[]
+          const list = (Array.isArray(raw) ? raw : (raw as { data?: unknown[] })?.data ?? []) as { name?: string; id?: string; description?: string; content?: unknown }[]
           // The id, which the skill tool loads and people type ("report"); the display name ("Report") is only a label.
-          const skills = list.map(skill => ({ name: String(skill.id ?? skill.name ?? ""), ...(skill.description && { description: skill.description }) })).filter(skill => skill.name)
+          const skills = list.map(skill => {
+            const keywords = skillKeywords(skill.content)
+            return { name: String(skill.id ?? skill.name ?? ""), ...(skill.description && { description: skill.description }), ...(keywords && { keywords }) }
+          }).filter(skill => skill.name)
           skillCache.set(directory, { at: Date.now(), skills })
           return skills
         }

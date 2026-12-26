@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { asksForFacts, capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, requestText, ruleCues, skillMatches, storedSkills, TopOfMind } from "./topofmind.js"
+import { asksForFacts, capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, requestText, ruleCues, skillMatches, storedSkills, TopOfMind, skillKeywords } from "./topofmind.js"
 import { RESUME_PROMPT } from "./notes.js"
 
 const tools = {
@@ -376,4 +376,18 @@ test("model answers are validated; refs and text formats", () => {
   assert.match(cueText([{ name: "skill:pixi", why: "envs", source: "rule", strong: true }, { name: "reminder", why: "r", source: "rule" }]), /^Load this skill with the skill tool before you start .*\n- pixi: envs\n\nTop of mind .*\n- reminder: r$/)
   assert.match(cueText([{ name: "skill:gnuplot", why: "figures", source: "rule", matched: true }]), /^Top of mind .*\n- skill gnuplot: figures$/, "a word match alone is a hint")
   assert.match(modelPrompt(index, recent([user("hi")])), /Answer with JSON only/)
+})
+
+test("a skill's keywords line helps matching but is not shown", () => {
+  const file = "---\nname: wire\ndescription: Messages between robots. Load before sending any.\nkeywords: zenohd, queryable, liveliness\n---\n\nkeywords: not this\n"
+  assert.equal(skillKeywords(file), "zenohd, queryable, liveliness")
+  assert.equal(skillKeywords("---\nname: a\ndescription: b\n---\nkeywords: body text\n"), undefined)
+  assert.equal(skillKeywords(undefined), undefined)
+  const others = Array.from({ length: 8 }, (_, i) => ({ name: `other${i}`, description: `Thing number ${i}.` }))
+  const message = "My zenohd queryable loses its liveliness token"
+  const names = (keywords?: string) => ruleCues(capabilityIndex({}, [{ name: "wire", description: "Messages between robots.", ...(keywords && { keywords }) }, ...others]), recent([user(message)]))
+  assert.deepEqual(names(), [])
+  const [cue] = names(skillKeywords(file))
+  assert.equal(cue?.name, "skill:wire")
+  assert.equal(capabilityIndex({}, [{ name: "wire", description: "Messages between robots.", keywords: "zenohd" }])[0]!.summary, "Messages between robots.")
 })
