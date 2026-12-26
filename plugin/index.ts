@@ -5,12 +5,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url"
 import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
-import { CHECKPOINT_MARK, checkpointPrompt, describeCall, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
+import { CHECKPOINT_MARK, checkpointPrompt, describeCall, fitNotes, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
 import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, storedSkills, TopOfMind } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
-import { clearIndexes, folderSize, ProjectIndex } from "./search.js"
+import { clearIndexes, folderSize, ProjectIndex, pruneIndexes } from "./search.js"
 import { dataDirectory, matchesModel, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
 import { appendTail, lifetimes, type ModelRef } from "./tail.js"
 import { installTerminals } from "./terminal-tools.js"
@@ -60,6 +60,7 @@ export function createPlugin(): Plugin.Plugin {
         void tools.ensure().then(() => tools.prune()).catch(error => warn("could not install its own bsdtar", error))
         const backend = new Backend(join(data, "search"), undefined, () => tools.binWhenReady("bsdtar"))
         const indexes = join(data, "indexes")
+        void pruneIndexes(indexes, join(data, "search", "home")).catch(error => warn("could not remove old search indexes", error))
         const notes = new TaskNotes(ctx.storage as unknown as KV, {
           parent: async id => (await ctx.session.get({ sessionID: id as never })).parentID ?? undefined,
           children: async id => ((await ctx.session.list({ parentID: id as never, limit: 100 } as never)) as unknown as { data: { id: string }[] }).data.map(child => child.id),
@@ -138,18 +139,19 @@ export function createPlugin(): Plugin.Plugin {
               input: {
                 type: "object",
                 properties: {
-                  goal: { type: "string", maxLength: NOTES_LIMIT.goal, description: "What the user wants, including changes they asked for later" },
-                  progress: { type: "string", maxLength: NOTES_LIMIT.progress, description: "What is done so far" },
-                  next: { type: "string", maxLength: NOTES_LIMIT.next, description: "The next concrete step" },
-                  decisions: { type: "array", maxItems: NOTES_LIMIT.items, items: { type: "string", maxLength: NOTES_LIMIT.item } },
-                  files: { type: "array", maxItems: NOTES_LIMIT.items, items: { type: "string", maxLength: NOTES_LIMIT.item }, description: "Important files, relative to the project" },
+                  goal: { type: "string", description: `What the user wants, including changes they asked for later (up to ${NOTES_LIMIT.goal} characters)` },
+                  progress: { type: "string", description: `What is done so far (up to ${NOTES_LIMIT.progress} characters)` },
+                  next: { type: "string", description: `The next concrete step (up to ${NOTES_LIMIT.next} characters)` },
+                  decisions: { type: "array", items: { type: "string" }, description: `Key choices, one short sentence each (up to ${NOTES_LIMIT.items}, ${NOTES_LIMIT.item} characters each)` },
+                  files: { type: "array", items: { type: "string" }, description: `Important files, relative to the project (up to ${NOTES_LIMIT.items})` },
                 },
                 required: ["goal"], additionalProperties: false,
               } as never,
               options: { codemode: false },
               execute: async (input, context) => {
-                await notes.save(context.sessionID, parseNotes(input))
-                return text("Task notes saved.")
+                const { notes: fitted, cut } = fitNotes(input)
+                await notes.save(context.sessionID, fitted)
+                return text(cut.length ? `Task notes saved, but cut to fit: ${cut.join("; ")}. If something important was lost, put it more briefly in the next save.` : "Task notes saved.")
               },
             })
             editor.add({

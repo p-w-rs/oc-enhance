@@ -62,6 +62,30 @@ export function parseNotes(input: unknown): Notes {
   return notes
 }
 
+/**
+ * The notes an agent saves, made to fit: what is too long is cut and named, so a save never fails on its length
+ * (rejected saves made agents write all their notes again).
+ */
+export function fitNotes(input: unknown): { notes: Notes; cut: string[] } {
+  const value = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const cut: string[] = []
+  const fit = (item: unknown, max: number, name: string) => {
+    if (typeof item !== "string" || length(item.trim()) <= max) return item
+    cut.push(`${name} (${length(item.trim())} characters, limit ${max})`)
+    return clip(item.trim(), max - 1) + "…"
+  }
+  const items = (list: unknown, name: string) => {
+    if (!Array.isArray(list)) return list
+    if (list.length > LIMIT.items) cut.push(`${name} (${list.length} items, only the first ${LIMIT.items} kept)`)
+    return list.slice(0, LIMIT.items).map((item, index) => fit(item, LIMIT.item, `${name}[${index}]`))
+  }
+  const notes = parseNotes({
+    goal: fit(value.goal, LIMIT.goal, "goal"), progress: fit(value.progress, LIMIT.progress, "progress"), next: fit(value.next, LIMIT.next, "next"),
+    decisions: items(value.decisions, "decisions"), files: items(value.files, "files"),
+  })
+  return { notes, cut }
+}
+
 export function notesText(entry: SessionNotes): string | undefined {
   const notes = entry.notes
   if (!notes) return entry.request ? `The user's original request: ${entry.request}` : undefined

@@ -132,6 +132,8 @@ test("tools: list, read, write to the session's terminals, open a new one", asyn
   const read = await run("terminal_read", { id: opened.opened.id, lines: 5 })
   assert.match(read.screen, /TOOL_ok/)
   assert.deepEqual(asked, [], "writing is allowed by default")
+  const ended = await run("terminal_write", { id: opened.opened.id, text: "exit", enter: true, wait: 3 })
+  assert.ok(ended.closed || ended.terminal.status === "exited", "a shell that exits is reported, not an error")
   await assert.rejects(run("terminal_read", { id: "nope" }), /No terminal "nope"/)
   void enabled
 })

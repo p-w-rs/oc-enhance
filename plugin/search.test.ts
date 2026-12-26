@@ -1,10 +1,10 @@
 import { after, test } from "node:test"
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Backend } from "./backend.js"
-import { inventory, keywordRank, ProjectIndex, textUnits } from "./search.js"
+import { inventory, keywordRank, ProjectIndex, pruneIndexes, textUnits } from "./search.js"
 import { docx, pptx } from "./testdocs.js"
 
 const dirs: string[] = []
@@ -78,6 +78,24 @@ test("without the search engine, auto falls back to keywords and says how to get
   assert.equal(output.mode, "keyword")
   assert.match(output.note!, /Settings → Enhance/)
   assert.equal(output.results[0]!.path, "src/sessions.ts")
+})
+
+test("indexes unused for 14 days go, with the engine's copy; recent ones and other folders stay", async () => {
+  const indexes = await scratch(), home = await scratch()
+  const old = new ProjectIndex(indexes, await project()), recent = new ProjectIndex(indexes, await project())
+  const engine = join(home, "data", "colgrep", "indices")
+  for (const [name, index] of [["mirror-old", old], ["mirror-recent", recent]] as const) {
+    await index.search("retry", { mode: "keyword" })
+    await mkdir(join(engine, name), { recursive: true })
+    await writeFile(join(engine, name, "project.json"), JSON.stringify({ project_path: index.mirror }))
+  }
+  await mkdir(join(engine, "unknown")); await mkdir(join(indexes, "something-else"))
+  const past = new Date(Date.now() - 15 * 86_400_000)
+  await utimes(join(old.directory, "manifest.json"), past, past)
+  assert.equal(await pruneIndexes(indexes, home), 1)
+  assert.deepEqual((await readdir(engine)).sort(), ["mirror-recent", "unknown"])
+  assert.equal((await readdir(indexes)).length, 2)
+  assert.ok((await old.search("retry", { mode: "keyword" })).results.length, "searching again rebuilds it")
 })
 
 test("meaning-based search with the real engine (when downloaded via pixi run setup-search)", async t => {

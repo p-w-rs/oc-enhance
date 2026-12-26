@@ -54,7 +54,8 @@ system-wide.
   request is kept as the goal. The notes go into the model's context on every request, so after a pause, a restart, a
   compaction or a long break the agent knows what it was doing. The agent is reminded to save them when a task reaches
   4 tool calls without notes, when they fall 12 calls behind, and right after the context is compacted. The goal
-  and the next step hold up to 2,000 characters each, progress up to 4,000, and each decision or file up to 500.
+  and the next step hold up to 2,000 characters each, progress up to 4,000, and each decision or file up to 500;
+  longer text is cut and the agent is told what was cut.
 - Notes, reminders to save them and top-of-mind cues go in one message at the end of the context, never into the
   system prompt or the stored conversation. The provider's cache of the conversation therefore stays valid when the
   notes change. Until 1.5.6 the notes sat in the system prompt, and each save made the provider re-read and re-cache
@@ -139,7 +140,8 @@ parsed in a separate worker thread with size, time and memory limits. OpenCode's
 
 - `search_project` indexes the session's project (code, notes, configs, Word/Excel/PowerPoint/PDF), honoring
   `.gitignore` and skipping hidden files, dependency and build folders, binaries and secret-looking names. Only changed
-  files are re-read. Indexes are stored in oc-enhance's data folder, **never in your project**; clear them in Settings.
+  files are re-read. Indexes are stored in oc-enhance's data folder, **never in your project**; one that is not used for
+  14 days is removed (the next search builds it again), and you can clear them in Settings.
 - Results the agent may not read (OpenCode's read permissions) are hidden. Results are ranked, not exhaustive:
   agents still use `grep` for exact strings and every occurrence.
 - **Meaning-based ranking** finds passages by what they mean ("what if my flight is cancelled" finds a travel policy

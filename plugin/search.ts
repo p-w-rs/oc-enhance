@@ -259,4 +259,32 @@ export async function folderSize(path: string): Promise<number> {
   return total
 }
 
+/**
+ * Removes the indexes of projects nobody searched for `days` (every search rewrites the manifest), with the search
+ * engine's own copy under `engineHome`. The next search in such a project builds its index again.
+ */
+export async function pruneIndexes(indexes: string, engineHome: string, days = 14, now = Date.now()): Promise<number> {
+  const kept = new Set<string>()
+  let removed = 0
+  for (const name of await readdir(indexes).catch(() => [] as string[])) {
+    if (!/^[0-9a-f]{20}$/.test(name)) continue
+    const directory = join(indexes, name)
+    await serially(directory, async () => {
+      // Without a manifest it is being built for the first time (or was left half-built): go by the folder's age.
+      const used = await stat(join(directory, "manifest.json")).catch(() => stat(directory)).catch(() => undefined)
+      if (!used || now - used.mtimeMs < days * 86_400_000) { kept.add(join(directory, "mirror")); return }
+      await rm(directory, { recursive: true, force: true })
+      removed++
+    })
+  }
+  const engine = join(engineHome, "data", "colgrep", "indices")
+  for (const name of await readdir(engine).catch(() => [] as string[])) {
+    try {
+      const project = (JSON.parse(await readFile(join(engine, name, "project.json"), "utf8")) as { project_path?: unknown }).project_path
+      if (typeof project === "string" && project.startsWith(indexes + sep) && !kept.has(project)) await rm(join(engine, name), { recursive: true, force: true })
+    } catch { /* not an index this plugin can identify */ }
+  }
+  return removed
+}
+
 export const clearIndexes = (indexes: string) => rm(indexes, { recursive: true, force: true })

@@ -157,7 +157,7 @@ export function perform(backend: TerminalBackend, operation: Operation): Promise
   }
 }
 
-export const NO_DESKTOP = "Shared terminals are run by the OpenCode Desktop app, and no Desktop window answered. Ask the user to open the app (with oc-enhance shared terminals turned on in Settings → Enhance), then retry."
+export const NO_DESKTOP = "Shared terminals are run by the OpenCode Desktop app, and no Desktop window answered. Either the app is not open, or its Enhance part is off: after an update Desktop asks \"Enable plugin Enhance?\" and waits for the user to click Enable (or shared terminals are off in Settings → Enhance). Ask the user to check, then retry."
 
 /** Server side: relays operations to a Desktop window and waits for its answer. */
 export class RelayBackend implements TerminalBackend {

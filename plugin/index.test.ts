@@ -122,8 +122,7 @@ test("all features on by default: tools and guidance; turning features off remov
   const h = await host()
   assert.deepEqual([...h.tools.keys()].sort(), ["read_document", "reminder", "save_task_notes", "search_project", "task_handoff", "terminal_list", "terminal_open", "terminal_read", "terminal_write"])
   assert.deepEqual(h.skills, [], "Pixi know-how moved to oc-pixi")
-  const notesInput = (h.tools.get("save_task_notes") as unknown as { input: { properties: Record<string, { maxLength?: number; items?: { maxLength?: number } }> } }).input.properties
-  assert.deepEqual([notesInput.goal!.maxLength, notesInput.progress!.maxLength, notesInput.next!.maxLength, notesInput.decisions!.items!.maxLength, notesInput.files!.items!.maxLength], [2000, 4000, 2000, 500, 500], "OpenCode checks these limits before the tool runs")
+  assert.doesNotMatch(JSON.stringify((h.tools.get("save_task_notes") as unknown as { input: unknown }).input), /maxLength|maxItems/, "OpenCode would reject the whole save; the plugin cuts and says so")
   const system = await h.context()
   assert.match(system, /Task notes \(oc-enhance\)/)
   assert.doesNotMatch(system, /Pixi/)

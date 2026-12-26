@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
-import { encodeInput, KEYS, RelayBackend, settle, tail, type TerminalBackend, type TerminalInfo } from "./terminal.js"
+import { encodeInput, KEYS, RelayBackend, settle, tail, type Screen, type TerminalBackend, type TerminalInfo } from "./terminal.js"
 import { Terminals } from "./terminal-rpc.js"
 
 export interface TerminalOptions {
@@ -144,7 +144,13 @@ export async function installTerminals(ctx: Plugin.Context, options: TerminalOpt
           })
         }
         await bridge.write(terminal.id, data)
-        const screen = await settle(bridge, terminal.id, Math.round((input.wait ?? 2) * 1000))
+        let screen: Screen
+        try { screen = await settle(bridge, terminal.id, Math.round((input.wait ?? 2) * 1000)) }
+        catch (error) {
+          // A shell that exits takes its terminal with it.
+          if (!/PTY session not found/i.test(error instanceof Error ? error.message : String(error))) throw error
+          return json({ typed: JSON.stringify(data), closed: true, note: `The input was typed, then the program ended and terminal ${terminal.id} closed, so its last screen is gone. Use terminal_open for a new one.` })
+        }
         return json({ terminal: summary(screen.info), typed: JSON.stringify(data), screen: tail(screen.text, input.lines ?? 80) })
       },
     })

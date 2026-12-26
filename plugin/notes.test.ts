@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { checkpointPrompt, describeCall, handoffMarkdown, handoffName, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, resumePrompt, TaskNotes } from "./notes.js"
+import { checkpointPrompt, describeCall, fitNotes, handoffMarkdown, handoffName, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, resumePrompt, TaskNotes } from "./notes.js"
 
 const kv = () => { const map = new Map<string, unknown>(); return { map, get: async (k: string) => structuredClone(map.get(k)), set: async (k: string, v: unknown) => { map.set(k, structuredClone(v)) }, remove: async (k: string) => { map.delete(k) } } }
 const tree = { root: undefined, child: "root", grandchild: "child", other: undefined } as Record<string, string | undefined>
@@ -36,6 +36,16 @@ test("notes limits: progress up to 4,000 characters, list items up to 500, count
   assert.equal(parseNotes({ goal: "🙂".repeat(2000) }).goal.length, 4000, "2,000 emoji are 2,000 characters (4,000 UTF-16 units)")
   assert.equal(parseCheckpoint(`{"goal": "g", "progress": "${"p".repeat(5000)}"}`).progress.length, 4000, "a long checkpoint is cut, not rejected")
   assert.equal([...parseCheckpoint(`{"goal": "${"🙂".repeat(2500)}"}`).goal].length, 2000, "cut by characters, never inside one")
+})
+
+test("saving notes that are too long cuts them and says what was cut", () => {
+  assert.deepEqual(fitNotes({ goal: "g", decisions: ["short"] }).cut, [])
+  const { notes, cut } = fitNotes({ goal: "g", progress: "p".repeat(4100), decisions: ["ok", "🙂".repeat(600), ...Array(20).fill("d")] })
+  assert.equal(notes.progress.length, 4000)
+  assert.equal([...notes.decisions[1]!].length, 500)
+  assert.equal(notes.decisions.length, 20)
+  assert.deepEqual(cut, ["progress (4100 characters, limit 4000)", "decisions (22 items, only the first 20 kept)", "decisions[1] (600 characters, limit 500)"])
+  assert.throws(() => fitNotes({ progress: "p" }), /goal/)
 })
 
 test("pause: saved first, interrupts the session and its subagents, holds descendants until resume", async () => {

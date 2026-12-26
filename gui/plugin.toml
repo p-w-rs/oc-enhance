@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin-gui/gui-experimental/plugin.schema.json
 id = "oc-enhance"
 name = "Enhance"
-version = "1.9.3"
+version = "1.10.0"
 contract = "1.22"
 entry = "init.ts"
 description = "Pause and Resume, reminders above the message box, shared terminals for agents, and the Enhance settings"
