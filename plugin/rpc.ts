@@ -7,26 +7,28 @@ import type { Settings } from "./settings.js"
 export const parsePatterns = (text: string) => text.split(/[,\s]+/).map(item => item.trim()).filter(Boolean)
 
 const output = {} as const
+/** A handler that throws answers with its message (shown to the user), not the server's generic "RPC call failed". */
+const errors = { failed: { type: "object" } } as const
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false }) as const
 const sessionID = { type: "string", minLength: 1, maxLength: 200 }
 
 export const EnhanceRpc = {
   id: "oc-enhance.admin",
   methods: {
-    state: { input: object({ sessionID }), output },
-    session: { input: object({ sessionID }, ["sessionID"]), output },
+    state: { input: object({ sessionID }), output, errors },
+    session: { input: object({ sessionID }, ["sessionID"]), output, errors },
     update: {
       input: object({ notes: { type: "boolean" }, reminders: { type: "boolean" }, topOfMind: { type: "boolean" }, topOfMindModel: { type: "string", maxLength: 300 }, autoLoadSkills: { type: "array", maxItems: 20, items: { type: "string", maxLength: 200 } }, documents: { type: "boolean" }, search: { type: "boolean" }, terminals: { type: "boolean" }, terminalWrite: { enum: ["allow", "ask"] } }),
-      output,
+      output, errors,
     },
-    installSearch: { input: object({}), output },
-    removeSearch: { input: object({}), output },
-    clearIndexes: { input: object({}), output },
-    pause: { input: object({ sessionID }, ["sessionID"]), output },
-    resume: { input: object({ sessionID, continue: { type: "boolean" } }, ["sessionID"]), output },
-    models: { input: object({}), output },
-    testModel: { input: object({}), output },
-    cancelReminder: { input: object({ sessionID, id: { type: "string", minLength: 1, maxLength: 100 } }, ["sessionID", "id"]), output },
+    installSearch: { input: object({}), output, errors },
+    removeSearch: { input: object({}), output, errors },
+    clearIndexes: { input: object({}), output, errors },
+    pause: { input: object({ sessionID }, ["sessionID"]), output, errors },
+    resume: { input: object({ sessionID, continue: { type: "boolean" } }, ["sessionID"]), output, errors },
+    models: { input: object({}), output, errors },
+    testModel: { input: object({}), output, errors },
+    cancelReminder: { input: object({ sessionID, id: { type: "string", minLength: 1, maxLength: 100 } }, ["sessionID", "id"]), output, errors },
   },
   events: {},
 } as const satisfies Rpc.PortableDefinition

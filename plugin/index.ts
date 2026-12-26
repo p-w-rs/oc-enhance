@@ -516,7 +516,7 @@ export function createPlugin(): Plugin.Plugin {
           if (typeof id !== "string" || !id) throw new Error("sessionID required")
           return id
         }
-        registrations.push(await ctx.rpc.register(EnhanceRpc, {
+        registrations.push(await ctx.rpc.register(EnhanceRpc, withMessages({
           state: async (input: unknown) => state(record(input) && typeof input.sessionID === "string" ? input.sessionID : undefined),
           session: async (input: unknown) => sessionView(sessionInput(input)),
           update: async (input: unknown) => { await settings.update(input); await reload(); return state() },
@@ -536,7 +536,7 @@ export function createPlugin(): Plugin.Plugin {
             return state()
           },
           cancelReminder: async (input: unknown) => { const id = sessionInput(input); if (record(input) && typeof input.id === "string") await reminders.cancel(id, input.id); return sessionView(id) },
-        } as never))
+        }) as never))
       } catch (error) {
         warn("disabled", error)
         await cleanup()
@@ -547,3 +547,15 @@ export function createPlugin(): Plugin.Plugin {
 }
 
 export default createPlugin()
+
+/** Answers a failed RPC call with its message (shown in Settings) instead of the server's generic "RPC call failed". */
+function withMessages<T extends Record<string, (input: never, context?: never) => Promise<unknown>>>(handlers: T): T {
+  return Object.fromEntries(Object.entries(handlers).map(([name, handler]) => [name, async (input: never, context?: { error?: (type: "failed", message: string, data?: unknown) => unknown }) => {
+    try { return await handler(input) }
+    catch (error) {
+      if (!context?.error) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      return context.error("failed", message, { message })
+    }
+  }])) as T
+}
