@@ -46,13 +46,14 @@ export default plugin.defineWindow(ctx => {
   /** Calls the server part; throws with its message when it fails. */
   async function rpc<T>(rpcId: string, method: string, input: object, where?: { server?: string; directory?: string }): Promise<T> {
     const res = await Server.RpcAsync(rpcId, method, input, { ...(where?.server && { server: where.server }), ...(where?.directory && { directory: where.directory }) })
-    if (!res.ok) throw new Error(res.json?.message ?? res.json?.error?.message ?? res.error ?? `HTTP ${res.status}`)
+    if (!res.ok) throw Object.assign(new Error(res.json?.message ?? res.json?.error?.message ?? res.error ?? `HTTP ${res.status}`), { type: res.json?.type })
     const json = res.json as { output?: unknown } | undefined
     return (json && typeof json === "object" && "output" in json ? json.output : json) as T
   }
 
   // ---- Pause / Resume and reminders, above the message box --------------------------------------------------------
-  const views = new Map<string, SessionView | "off">()
+  // "off": this server has no oc-enhance. "down": it has not answered yet (the service is starting, say).
+  const views = new Map<string, SessionView | "off" | "down">()
   const busy = new Set<string>()
   const inFlight = new Set<string>()
   const where = (sessionId: string, directory?: string) => {
@@ -60,7 +61,7 @@ export default plugin.defineWindow(ctx => {
     return { key: `${session?.serverId ?? "local"}:${sessionId}`, server: session?.serverId, directory: directory ?? session?.directory }
   }
   const refreshPills = () => { pausePill.Refresh(); reminderPill.Refresh() }
-  const store = (key: string, view: SessionView | "off") => {
+  const store = (key: string, view: SessionView | "off" | "down") => {
     if (JSON.stringify(views.get(key)) === JSON.stringify(view)) return
     views.set(key, view)
     refreshPills()
@@ -70,7 +71,11 @@ export default plugin.defineWindow(ctx => {
     if (inFlight.has(at.key)) return
     inFlight.add(at.key)
     try { store(at.key, await rpc<SessionView>(ADMIN, "session", { sessionID: sessionId }, at)) }
-    catch { store(at.key, "off") }
+    catch (cause) {
+      // A failed call must not hide the pills: keep what was last known.
+      const known = views.get(at.key)
+      if (typeof known !== "object") store(at.key, (cause as { type?: string }).type === "rpc.unavailable" ? "off" : "down")
+    }
     finally { inFlight.delete(at.key) }
   }
   async function act(sessionId: string, action: "pause" | "resume", directory?: string) {
@@ -105,7 +110,7 @@ export default plugin.defineWindow(ctx => {
     id: "reminders", order: 49,
     show: props => {
       const view = views.get(where(props.sessionId).key)
-      if (!view || view === "off" || !view.reminders?.length) return null
+      if (typeof view !== "object" || !view.reminders?.length) return null
       const list = [...view.reminders].sort((a, b) => a.due - b.due)
       const next = list[0]!
       const due = next.due <= Date.now()
@@ -130,6 +135,10 @@ export default plugin.defineWindow(ctx => {
       const view = views.get(at.key)
       if (view === undefined) { task.defer(() => void load(props.sessionId, props.directory)); return null }
       if (view === "off") return null
+      if (view === "down") return {
+        label: "Pause unavailable", icon: "status", tone: "warning", title: "oc-enhance is not answering, so Pause and reminders can't be shown. This retries by itself.",
+        rows: [{ id: "retry", label: "Try again now", icon: "refresh", run: () => void load(props.sessionId, props.directory) }],
+      }
       if (busy.has(at.key)) return { label: view.paused ? "Resuming…" : "Pausing…", icon: "status" }
       if (!view.paused) return { label: "Pause", icon: "stop", title: "Pause: stop the agent now and keep it stopped until you resume" }
       const checkpoint = view.checkpoint === "saving" ? " · saving notes…" : view.checkpoint === "failed" ? " · notes not updated" : ""
