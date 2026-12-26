@@ -4,10 +4,26 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 export const PLUGIN_ID = "oc-enhance"
-export const VERSION = "1.10.1"
+export const VERSION = "1.10.2"
 
 /** `$XDG_DATA_HOME/oc-enhance` unless configured. */
 export const dataDirectory = (configured?: string) => configured ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), PLUGIN_ID)
+
+/** Runs `work` once at a time. A call during a run makes it run again, so a change made meanwhile is never missed. */
+export function coalesced(work: () => Promise<unknown>, failed: (error: unknown) => void): () => Promise<void> {
+  let running: Promise<void> | undefined
+  let again = false
+  return () => {
+    again = true
+    return running ??= (async () => {
+      while (again) {
+        again = false
+        try { await work() } catch (error) { failed(error) }
+      }
+      running = undefined
+    })()
+  }
+}
 
 export interface Settings {
   /** Task notes, Pause/Resume and handoffs. */
@@ -63,10 +79,16 @@ export function matchesModel(patterns: readonly string[], model: string): boolea
   })
 }
 
+/**
+ * Changes with every write; "" without the file. The time alone is not enough: on Linux two writes a few milliseconds
+ * apart can carry the same one, but each write is a new file (temporary, then renamed), so its number differs.
+ */
+const fileVersion = (path: string) => { try { const { mtimeMs, ino, size } = statSync(path); return `${mtimeMs}:${ino}:${size}` } catch { return "" } }
+
 /** Settings in `<data>/settings.json`, shared by every OpenCode server and location on this computer. */
 export class SettingsStore {
   #value: Settings = DEFAULTS
-  #mtime = -1
+  #version = "unread"
   private constructor(readonly path: string) {}
 
   static async open(directory: string): Promise<SettingsStore> {
@@ -78,11 +100,10 @@ export class SettingsStore {
 
   /** Current settings; re-read when the file changed (cheap: one stat). */
   current(): Settings {
-    let mtime = 0
-    try { mtime = statSync(this.path).mtimeMs } catch {}
-    if (mtime !== this.#mtime) {
-      this.#mtime = mtime
-      try { this.#value = mtime ? normalizeSettings(JSON.parse(readFileSync(this.path, "utf8"))) : DEFAULTS } catch { this.#value = DEFAULTS }
+    const version = fileVersion(this.path)
+    if (version !== this.#version) {
+      this.#version = version
+      try { this.#value = version ? normalizeSettings(JSON.parse(readFileSync(this.path, "utf8"))) : DEFAULTS } catch { this.#value = DEFAULTS }
     }
     return this.#value
   }

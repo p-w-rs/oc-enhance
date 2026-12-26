@@ -11,7 +11,7 @@ import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, rece
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex, pruneIndexes } from "./search.js"
-import { dataDirectory, matchesModel, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
+import { coalesced, dataDirectory, matchesModel, PLUGIN_ID, SettingsStore, VERSION } from "./settings.js"
 import { appendTail, lifetimes, type ModelRef } from "./tail.js"
 import { installTerminals } from "./terminal-tools.js"
 import { ToolEnv } from "./toolenv.js"
@@ -488,11 +488,7 @@ export function createPlugin(): Plugin.Plugin {
         }))
 
         // ---- Settings changes from the GUI or another process ----
-        let reloading: Promise<void> | undefined
-        const reload = () => {
-          reloading ??= ctx.tool.reload().then(() => {}).catch(error => warn("reload failed", error)).finally(() => { reloading = undefined })
-          return reloading
-        }
+        const reload = coalesced(() => ctx.tool.reload(), error => warn("reload failed", error))
         registrations.push({ dispose: settings.watch(() => void reload()) })
 
         // ---- GUI ----

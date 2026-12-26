@@ -1,7 +1,8 @@
+import { coalesced, SettingsStore } from "./settings.js"
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -486,4 +487,35 @@ test("notes: only goal is required; a failing save does not trigger a reminder l
   for (let i = 0; i < 4; i++) await h.run("tool.execute.before", { sessionID: "sp", id: `x${i}`, tool: "read", input: {} })
   assert.match(await h.tail("sp"), /without saving task notes/, "again after 4 more calls")
   await h.cleanup()
+})
+
+test("a settings change during a reload is applied by another run, never missed", async () => {
+  let value = 1, runs = 0
+  const seen: number[] = [], failures: unknown[] = []
+  let release = () => {}
+  const reload = coalesced(async () => { seen.push(value); if (++runs === 1) await new Promise<void>(resolve => { release = resolve }); if (runs === 3) throw new Error("x") }, error => failures.push(error))
+  const first = reload()
+  value = 2
+  const second = reload(), third = reload()
+  release()
+  await Promise.all([first, second, third])
+  assert.deepEqual(seen, [1, 2], "two calls during a run need only one more")
+  await reload()
+  assert.equal(failures.length, 1)
+  await reload()
+  assert.equal(runs, 4, "it works again after a failure")
+})
+
+test("a settings change is seen even when the file keeps the same modification time", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "oc-settings-"))
+  try {
+    const store = await SettingsStore.open(directory), other = await SettingsStore.open(directory)
+    const time = new Date("2026-01-01T00:00:00Z")
+    for (const search of [false, true, false, true]) {
+      await store.update({ search })
+      await utimes(store.path, time, time)
+      assert.equal(other.current().search, search)
+      assert.equal(store.current().search, search)
+    }
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })
