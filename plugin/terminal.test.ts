@@ -14,6 +14,7 @@ let binary: string, home: string, server: ChildProcess, url: string, sessionID: 
 const auth = { authorization: `Basic ${Buffer.from(`opencode:${PASSWORD}`).toString("base64")}` }
 const api = async (method: string, route: string, body?: unknown) => {
   const response = await fetch(url + route, { method, headers: { ...auth, "content-type": "application/json" }, ...(body !== undefined && { body: JSON.stringify(body) }) })
+  if (!response.ok) throw new Error(`${method} ${route.split("?")[0]}: HTTP ${response.status} ${(await response.text()).slice(0, 300)}`)
   return (await response.json() as { data: any }).data
 }
 
@@ -31,7 +32,7 @@ before(async () => {
     cwd: path.join(home, "ws"), detached: true, stdio: "ignore",
     env: { HOME: home, TMPDIR: home, PATH: "/usr/bin:/bin", SHELL: "/bin/sh", XDG_CONFIG_HOME: path.join(home, "c"), XDG_DATA_HOME: path.join(home, "d"), XDG_CACHE_HOME: path.join(home, "k"), XDG_STATE_HOME: path.join(home, "s"), OPENCODE_SERVER_PASSWORD: PASSWORD },
   })
-  for (let i = 0; i < 120; i++) { try { await fetch(`${url}/api/health`); break } catch { await new Promise(r => setTimeout(r, 250)) } }
+  for (let i = 0; i < 120; i++) { if (await fetch(`${url}/api/health`, { headers: auth }).then(r => r.ok, () => false)) break; await new Promise(r => setTimeout(r, 250)) }
   sessionID = (await api("POST", `/api/session?location=${encodeURIComponent(JSON.stringify({ directory: path.join(home, "ws") }))}`, {})).id
 })
 after(async () => {
