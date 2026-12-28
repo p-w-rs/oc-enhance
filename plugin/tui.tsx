@@ -22,24 +22,25 @@ export default define<StateView>({
   menu: (state, admin) => [
     ...settingItems(admin, state.settings, LABELS, ["topOfMindModel", "autoLoadSkills", "terminalWrite"]),
     {
-      title: `Fast model for top of mind: ${state.settings.topOfMindModel || "none (rules only)"}`, category: "Top of mind",
-      ...(state.topOfMindModel?.ok === false && { description: `not working: ${state.topOfMindModel.error ?? "?"}` }),
+      title: `Fast model for top of mind: ${state.settings.topOfMindModel === "auto" ? "each session's provider" : state.settings.topOfMindModel || "none (rules only)"}`, category: "Top of mind",
+      ...(state.topOfMindModel?.ok === false && { description: `${state.topOfMindModel.model} is not working: ${state.topOfMindModel.error ?? "?"}` }),
       run: async (a: Admin) => {
         const { models } = (await a.try("models", {})) as { models?: { id: string; name: string; provider: string }[] } ?? {}
         if (!models) return
-        const choice = await a.select<string>("Fast model (all sessions)", [
+        const choice = await a.select<string>("Fast model", [
+          { title: "Automatic: the small model of each session's provider", value: "auto" },
           { title: "None: rules only", value: "" },
           ...models.map(model => ({ title: model.name, value: model.id, description: model.id, category: model.provider })),
         ], state.settings.topOfMindModel)
         if (choice === undefined) return
-        await a.try("update", { topOfMindModel: choice }, choice ? `Top of mind uses ${choice}` : "Top of mind uses rules only")
-        if (choice) {
+        await a.try("update", { topOfMindModel: choice }, choice === "auto" ? "Top of mind uses each session's own provider" : choice ? `Top of mind uses ${choice}` : "Top of mind uses rules only")
+        if (choice && choice !== "auto") {
           const next = await a.try("testModel", {}) as StateView | undefined
           if (next?.topOfMindModel) a.toast(next.topOfMindModel.ok ? `${choice} answers` : `${choice} failed: ${next.topOfMindModel.error}`, next.topOfMindModel.ok ? "success" : "error")
         }
       },
     },
-    ...(state.settings.topOfMindModel ? [{
+    ...(state.settings.topOfMindModel && state.settings.topOfMindModel !== "auto" ? [{
       title: "Test the fast model", category: "Top of mind",
       run: async (a: Admin) => {
         const next = await a.try("testModel", {}) as StateView | undefined

@@ -104,7 +104,9 @@ the context. Cues follow these rules:
   names ("Google Chrome"), or for reminders and background results the agent receives. A skill named somewhere in a very
   long discussion is not suggested by the rules alone. Nor is a skill whose text is already in the conversation (loaded
   in an earlier turn, or added by OpenCode's own skill action); after a compaction it can be suggested again.
-- **With a fast model** (Settings → Enhance → Fast model): weaker word matches go to the model. When the rules
+- **With a fast model** (Settings → Enhance → Fast model): "Automatic" uses the small model of each session's own
+  provider (Haiku in a Claude session, Flash-Lite in a Gemini session), or the rules alone when it has none; or choose
+  one model for every session. Weaker word matches go to the model. When the rules
   found a skill only by its words, the first step of a message waits up to 6 s for the model's answer; a slow or
   failing model leaves the rules alone, and its answer still counts from the next step. Other steps never wait. A
   match is shown only if the model, asked about that same message, picks it too; the model may also add a skill or

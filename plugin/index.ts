@@ -7,7 +7,7 @@ import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, fitNotes, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
 import { stopCommands } from "./procs.js"
-import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, skillKeywords, storedSkills, TopOfMind } from "./topofmind.js"
+import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, skillKeywords, smallModel, storedSkills, TopOfMind, type CatalogModel } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
 import { EnhanceRpc, type StateView } from "./rpc.js"
 import { clearIndexes, folderSize, ProjectIndex, pruneIndexes } from "./search.js"
@@ -87,6 +87,15 @@ export function createPlugin(): Plugin.Plugin {
           },
           warn,
         })
+        /** The fast model for a session on this provider ("auto": the provider's own small model). */
+        const fastModel = async (providerID: string | undefined) => {
+          const chosen = settings.current().topOfMindModel
+          if (chosen !== "auto") return parseModelRef(chosen)
+          try {
+            const raw = await (ctx.model as unknown as { list(input: unknown): Promise<unknown> }).list({ types: ["chat"] })
+            return smallModel((Array.isArray(raw) ? raw : (raw as { data?: unknown[] })?.data ?? []) as CatalogModel[], providerID)
+          } catch { return undefined }
+        }
         const skillCache = new Map<string, { at: number; skills: { name: string; description?: string; keywords?: string }[] }>()
         const skillsFor = async (sessionID: string) => skillsIn((await ctx.session.get({ sessionID: sessionID as never })).location.directory as string)
         const skillsIn = async (directory: string) => {
@@ -362,7 +371,7 @@ export function createPlugin(): Plugin.Plugin {
             const index = capabilityIndex(tools, await skillsIn(info.location.directory))
             const before = attached.get(input.sessionID)
             const have = new Set([...(prompt.skills ?? []).map(skill => String(skill.id)), ...(known?.loaded ?? []), ...(before?.ever ?? [])])
-            const wanted = (await topOfMind.skillsToLoad(input.sessionID, index, text, parseModelRef(current.topOfMindModel))).filter(name => !have.has(name))
+            const wanted = (await topOfMind.skillsToLoad(input.sessionID, index, text, await fastModel(parseModelRef(model)?.providerID))).filter(name => !have.has(name))
             if (!wanted.length) return
             // Nor one the session's stored messages already hold (OpenCode's own skill action puts a skill there
             // without the markers the requests show); a session that can't be read gets the hints only.
@@ -423,7 +432,7 @@ export function createPlugin(): Plugin.Plugin {
               // Skills loaded with this message need no hint to load them.
               const loadedWith = attached.get(input.sessionID)
               if (loadedWith && loadedWith.key === messageKey(recent.user)) recent = { ...recent, used: new Set([...recent.used, ...[...loadedWith.skills].map(id => `skill:${id}`)]) }
-              const cues = await topOfMind.cuesWaiting(input.sessionID, index, recent, parseModelRef(current.topOfMindModel))
+              const cues = await topOfMind.cuesWaiting(input.sessionID, index, recent, await fastModel((input as { model?: ModelRef }).model?.providerID))
               if (cues.length) tail.push(cueText(cues))
             } catch (error) { warn("top of mind skipped", error) }
           }
@@ -504,7 +513,7 @@ export function createPlugin(): Plugin.Plugin {
         }
         const state = async (sessionID?: string): Promise<StateView> => {
           const model = settings.current().topOfMindModel
-          const health = model ? topOfMind.health(model) : undefined
+          const health = model === "auto" ? topOfMind.lastHealth() : model ? topOfMind.health(model) : undefined
           return {
             version: VERSION, settings: settings.current(), dataDirectory: data,
             search: { ...await backend.status(), indexBytes: await folderSize(indexes) + await folderSize(join(data, "search", "home")), engineBytes: await folderSize(backend.runtimeDir) },

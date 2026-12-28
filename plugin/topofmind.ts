@@ -556,6 +556,17 @@ export const parseModelRef = (value: string | undefined): ModelRef | undefined =
   return match ? { providerID: match[1]!, id: match[2]! } : undefined
 }
 
+/** A model as the model catalog lists it (only what choosing a small one needs; newest first). */
+export interface CatalogModel { readonly id?: string; readonly providerID?: string; readonly family?: string; readonly status?: string; readonly enabled?: boolean }
+/** The families OpenCode itself takes a provider's small model from (for session titles), in its order. */
+const SMALL_FAMILIES = ["gpt-luna", "gemini-flash-lite", "gemini-flash", "claude-haiku"]
+/** A provider's small model, chosen as OpenCode does; undefined when it has none (the rules then work alone). */
+export function smallModel(models: readonly CatalogModel[], providerID: string | undefined): ModelRef | undefined {
+  const usable = models.filter(model => providerID && model.providerID === providerID && model.id && model.enabled !== false && (model.status ?? "active") === "active")
+  const found = SMALL_FAMILIES.flatMap(family => usable.find(model => model.family === family) ?? [])[0]
+  return found && { providerID: providerID!, id: found.id! }
+}
+
 /** How the fast model has been doing (shown in Settings). */
 export interface ModelHealth { readonly model: string; readonly ok: boolean; readonly at: number; readonly error?: string }
 
@@ -679,6 +690,9 @@ export class TopOfMind {
 
   /** The fast model's last result (for Settings). */
   health(model: string): ModelHealth | undefined { return shared.health.get(model) }
+
+  /** The most recent result of any fast model (for Settings, when each session uses its provider's). */
+  lastHealth(): ModelHealth | undefined { return [...shared.health.values()].sort((a, b) => b.at - a.at)[0] }
 
   /** Asks the model a tiny question now (Settings checks a model when it is chosen) and records the result. */
   async test(model: ModelRef): Promise<ModelHealth> {

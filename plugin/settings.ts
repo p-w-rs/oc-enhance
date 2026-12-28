@@ -4,7 +4,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 
 export const PLUGIN_ID = "oc-enhance"
-export const VERSION = "1.10.2"
+export const VERSION = "1.11.0"
 
 /** `$XDG_DATA_HOME/oc-enhance` unless configured. */
 export const dataDirectory = (configured?: string) => configured ?? join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), PLUGIN_ID)
@@ -32,7 +32,10 @@ export interface Settings {
   readonly reminders: boolean
   /** Short cues for the capabilities the current moment calls for (rules, plus the fast model if one is set). */
   readonly topOfMind: boolean
-  /** "provider/model" of a fast model that helps choose the cues, shared by every session; "" for rules only. */
+  /**
+   * The fast model that helps choose the cues: "auto" for the small model of each session's own provider,
+   * "provider/model" for one model shared by every session, "" for rules only.
+   */
   readonly topOfMindModel: string
   /**
    * Models ("local/*", "*nemotron*") whose sessions get a strongly hinted skill loaded with the user's message instead
@@ -57,7 +60,7 @@ export function normalizeSettings(raw: unknown, base: Settings = DEFAULTS): Sett
   const result: Record<string, unknown> = { ...base }
   for (const key of BOOLEANS) if (typeof value[key] === "boolean") result[key] = value[key]
   if (value.terminalWrite === "allow" || value.terminalWrite === "ask") result.terminalWrite = value.terminalWrite
-  if (typeof value.topOfMindModel === "string" && (value.topOfMindModel === "" || /^[^/\s]+\/\S+$/.test(value.topOfMindModel.trim()))) result.topOfMindModel = value.topOfMindModel.trim()
+  if (typeof value.topOfMindModel === "string" && (/^(auto)?$/.test(value.topOfMindModel.trim()) || /^[^/\s]+\/\S+$/.test(value.topOfMindModel.trim()))) result.topOfMindModel = value.topOfMindModel.trim()
   if (Array.isArray(value.autoLoadSkills)) {
     const patterns = value.autoLoadSkills.filter((item): item is string => typeof item === "string").map(item => item.trim()).filter(item => item && item.length <= 200 && !/\s/.test(item))
     result.autoLoadSkills = [...new Set(patterns)].slice(0, 20)

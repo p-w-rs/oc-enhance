@@ -178,13 +178,15 @@ export default plugin.defineWindow(ctx => {
       const { models } = await rpc<{ models: { id: string; name: string; provider: string }[] }>(ADMIN, "models", {})
       const choice = await Dialog.SelectAsync({
         title: "Fast model for top of mind", placeholder: "Search models", value: state?.settings.topOfMindModel || "none",
-        options: [{ value: "none", label: "None (rules only)", description: "Cues from simple rules; no extra model requests" },
+        options: [{ value: "auto", label: "Automatic", description: "The small model of each session's own provider, such as Haiku for Claude and Flash-Lite for Gemini" },
+          { value: "none", label: "None (rules only)", description: "Cues from simple rules; no extra model requests" },
           ...models.map(model => ({ value: model.id, label: model.name, description: model.id, group: model.provider }))],
       })
       if (choice == null) return
       const model = choice === "none" ? "" : choice
       await change(() => rpc(ADMIN, "update", { topOfMindModel: model }))
       if (!model) { Toast.Success("Top of mind uses rules only"); return }
+      if (model === "auto") { Toast.Success("Top of mind uses each session's own provider"); return }
       // Check right away: a model that is gone or out of quota would otherwise fail silently.
       const next = await rpc<StateView>(ADMIN, "testModel", {})
       state = next
@@ -232,10 +234,10 @@ export default plugin.defineWindow(ctx => {
     ]
     if (on.topOfMind) rows.push(extra(
       ui.row({ gap: 8, align: "center" }, [
-        note(`Fast model (all sessions): ${on.topOfMindModel || "none, rules only"}`), ui.spacer(),
-        ...(on.topOfMindModel ? [button("Test", () => void testModel())] : []), button("Choose…", () => void pickModel()),
+        note(`Fast model: ${on.topOfMindModel === "auto" ? "automatic, from each session's provider" : on.topOfMindModel || "none, rules only"}`), ui.spacer(),
+        ...(on.topOfMindModel && on.topOfMindModel !== "auto" ? [button("Test", () => void testModel())] : []), button("Choose…", () => void pickModel()),
       ]),
-      ...(on.topOfMindModel && s.topOfMindModel?.ok === false ? [note(`Not working, so only the rules choose cues: ${s.topOfMindModel.error}. Choose another model, or None.`, "status-danger")] : []),
+      ...(on.topOfMindModel && s.topOfMindModel?.ok === false ? [note(`${s.topOfMindModel.model} is not working, so only the rules choose cues: ${s.topOfMindModel.error}. Choose another model, or None.`, "status-danger")] : []),
       ui.row({ gap: 8, align: "center" }, [
         note(`Load the hinted skill with the message for: ${on.autoLoadSkills.join(", ") || "no model (hints only)"}`), ui.spacer(),
         button("Edit…", () => void editAutoLoad()),

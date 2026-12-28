@@ -22,3 +22,11 @@ test("model patterns: * and ?, any case; a pattern without a provider matches th
   assert.ok(matchesModel(["open-claude/claude-haiku-5-5"], "open-claude/claude-haiku-5-5"), "an exact model")
   assert.ok(!matchesModel(["a.b/*"], "aXb/model"), "dots are literal")
 })
+
+test("the fast model: automatic, one model, or none; anything else keeps the previous value", () => {
+  const set = (value: unknown, before = "a/b") => normalizeSettings({ topOfMindModel: value }, { ...DEFAULTS, topOfMindModel: before }).topOfMindModel
+  assert.equal(set(" auto "), "auto")
+  assert.equal(set(""), "")
+  assert.equal(set("p/m"), "p/m")
+  assert.equal(set("automatic"), "a/b")
+})

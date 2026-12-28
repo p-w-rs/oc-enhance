@@ -35,6 +35,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
   const synthetic: { sessionID: string; text: string }[] = []
   const generated: { sessionID: string; prompt: string }[] = []
   const interrupted: string[] = []
+  const fastAsked: string[] = []
   const store = new Map<string, unknown>()
   const parents: Record<string, string | undefined> = { s: undefined, sub: "s", other: undefined }
   let rpc: any
@@ -96,6 +97,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
     command: { transform: async (callback: any) => { callback({ add: (c: any) => commands.set(c.name, c.execute) }); return { dispose: async () => {} } } },
     rpc: { register: async (definition: { id: string }, handlers: any) => { if (definition.id === "oc-enhance.admin") rpc = handlers; return { dispose: async () => {}, events: { emit: async () => {} } } } },
     model: { list: async () => ({ data: options.models?.() ?? [] }) },
+    experimental: { generate: { text: async (input: { model: { providerID: string; id: string } }) => { fastAsked.push(`${input.model.providerID}/${input.model.id}`); return { text: '{"cues": []}' } } } },
   }
   const cleanup = await createPlugin().setup(ctx as unknown as Plugin.Context) as () => Promise<void>
   let n = 0
@@ -108,7 +110,7 @@ async function host(options: { deny?: (action: string, path: string) => boolean;
   const request = async (sessionID = "s") => { const input = { sessionID, system: [] as { text: string }[], messages: [] as { content: { text: string }[] }[], tools: Object.fromEntries([...tools.keys()].map(k => [k, {}])) }; await run("session.context", input); return input }
   const context = async (sessionID = "s") => (await request(sessionID)).system.map(part => part.text).join("\n---\n")
   const tail = async (sessionID = "s") => (await request(sessionID)).messages.map(message => message.content.map(part => part.text).join("")).join("\n")
-  return { data, project, tools, skills, asked, prompts, synthetic, generated, interrupted, commands, call, run, context, tail, cleanup, emit, rpc: () => rpc }
+  return { data, project, tools, skills, asked, prompts, synthetic, generated, interrupted, fastAsked, commands, call, run, context, tail, cleanup, emit, rpc: () => rpc }
 }
 
 test("identity and options", () => {
@@ -377,6 +379,24 @@ test("top of mind: a cue in the context tail for the moment; off in settings rem
   await h.run("session.context", again)
   assert.equal(again.messages.length, 1)
   assert.equal((await h.rpc().state({})).settings.topOfMindModel, "opencode-go/fast")
+  await h.cleanup()
+})
+
+test("top of mind, automatic: each session's hints come from its own provider's small model, or from the rules alone", async () => {
+  const model = (providerID: string, id: string, family: string) => ({ providerID, id, family, status: "active", enabled: true })
+  const h = await host({ models: () => [model("claude", "opus", "claude-opus"), model("claude", "haiku", "claude-haiku"), model("google", "helium", "gemini"), model("google", "lite", "gemini-flash-lite"), model("local", "big", "nemotron")] })
+  await h.rpc().update({ topOfMindModel: "auto" })
+  assert.equal((await h.rpc().state({})).settings.topOfMindModel, "auto")
+  const ask = async (sessionID: string, providerID: string, id: string) => {
+    const before = h.fastAsked.length
+    await h.run("session.context", { sessionID, model: { providerID, id }, system: [], messages: [{ role: "user", content: [{ type: "text", text: "Tidy up this function" }] }], tools: { read: { description: "Read a file." }, reminder: { description: "Timers." } } })
+    return h.fastAsked.slice(before)
+  }
+  assert.deepEqual(await ask("auto-claude", "claude", "opus"), ["claude/haiku"])
+  assert.deepEqual(await ask("auto-google", "google", "helium"), ["google/lite"])
+  assert.deepEqual(await ask("auto-local", "local", "big"), [], "no small model: rules only, never another provider's")
+  await h.rpc().update({ topOfMindModel: "claude/haiku" })
+  assert.deepEqual(await ask("fixed-google", "google", "helium"), ["claude/haiku"], "a chosen model still serves every session")
   await h.cleanup()
 })
 

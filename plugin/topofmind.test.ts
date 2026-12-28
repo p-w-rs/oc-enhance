@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { asksForFacts, capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, requestText, ruleCues, skillMatches, storedSkills, TopOfMind, skillKeywords } from "./topofmind.js"
+import { asksForFacts, capabilityIndex, contentWords, cueText, familyFilter, modelPrompt, parseModelCues, parseModelRef, recent, requestText, ruleCues, skillMatches, storedSkills, smallModel, TopOfMind, skillKeywords } from "./topofmind.js"
 import { RESUME_PROMPT } from "./notes.js"
 
 const tools = {
@@ -390,4 +390,15 @@ test("a skill's keywords line helps matching but is not shown", () => {
   const [cue] = names(skillKeywords(file))
   assert.equal(cue?.name, "skill:wire")
   assert.equal(capabilityIndex({}, [{ name: "wire", description: "Messages between robots.", keywords: "zenohd" }])[0]!.summary, "Messages between robots.")
+})
+
+test("a provider's small model: OpenCode's family order, the newest of a family, only usable models", () => {
+  const models = [
+    { providerID: "g", id: "flash", family: "gemini-flash" }, { providerID: "g", id: "lite-off", family: "gemini-flash-lite", enabled: false },
+    { providerID: "g", id: "lite-old", family: "gemini-flash-lite", status: "deprecated" }, { providerID: "g", id: "lite", family: "gemini-flash-lite", status: "active", enabled: true },
+    { providerID: "g", id: "lite-2", family: "gemini-flash-lite" }, { providerID: "c", id: "opus", family: "claude-opus" },
+  ]
+  assert.deepEqual(smallModel(models, "g"), { providerID: "g", id: "lite" })
+  assert.equal(smallModel(models, "c"), undefined)
+  assert.equal(smallModel(models, undefined), undefined)
 })
