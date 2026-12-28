@@ -106,8 +106,9 @@ the context. Cues follow these rules:
   in an earlier turn, or added by OpenCode's own skill action); after a compaction it can be suggested again.
 - **With a fast model** (Settings → Enhance → Fast model): "Automatic" uses the small model of each session's own
   provider (Haiku in a Claude session, Flash-Lite in a Gemini session), or the rules alone when it has none; or choose
-  one model for every session. Weaker word matches go to the model. When the rules
-  found a skill only by its words, the first step of a message waits up to 6 s for the model's answer; a slow or
+  one model for every session. If a provider accepts only requests of a session (the Google AI Ultra plan), the plugin
+  asks through one archived session per folder, "oc-enhance: skill hints". Weaker word matches go to the model. When the
+  rules found a skill only by its words, the first step of a message waits up to 6 s for the model's answer; a slow or
   failing model leaves the rules alone, and its answer still counts from the next step. Other steps never wait. A
   match is shown only if the model, asked about that same message, picks it too; the model may also add a skill or
   tool the rules missed. Settings tests the model when you choose it and shows when it stops answering (for example

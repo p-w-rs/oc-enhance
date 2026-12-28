@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url"
 import { Backend } from "./backend.js"
 import { documentKind, extractDocument, readBounded, render } from "./documents.js"
 import { CHECKPOINT_MARK, checkpointPrompt, describeCall, fitNotes, handoffMarkdown, handoffName, LIMIT as NOTES_LIMIT, NOTES_GUIDE, notesNudge, notesText, parseCheckpoint, parseHandoff, parseNotes, PausedError, resumePrompt, TaskNotes, type KV } from "./notes.js"
+import { FastModel } from "./fastmodel.js"
 import { stopCommands } from "./procs.js"
 import { capabilityIndex, cueText, loadedSkills, messageKey, parseModelRef, recent as recentOf, skillKeywords, smallModel, storedSkills, TopOfMind, type CatalogModel } from "./topofmind.js"
 import { dueText, localTime, reminderText, Reminders, type ReminderStorage } from "./reminders.js"
@@ -77,14 +78,21 @@ export function createPlugin(): Plugin.Plugin {
           exists: async id => { try { await ctx.session.get({ sessionID: id as never }); return true } catch { return false } },
         })
         registrations.push({ dispose: () => reminders.stop() })
-        const topOfMind = new TopOfMind({
-          generate: async (model, prompt) => {
-            const reply = await Promise.race([
-              ctx.experimental.generate.text({ prompt, model: { providerID: model.providerID, id: model.id } } as never) as unknown as Promise<{ text?: string }>,
-              new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer within 20 s")), 20_000).unref?.()),
-            ])
-            return String(reply?.text ?? "")
+        const fast = new FastModel({
+          direct: async (model, prompt) => String((await ctx.experimental.generate.text({ prompt, model: { providerID: model.providerID, id: model.id } } as never) as { text?: string })?.text ?? ""),
+          createSession: async model => {
+            const { id } = await ctx.session.create({ title: "oc-enhance: skill hints", model: { providerID: model.providerID, id: model.id }, location: { directory: ctx.location.directory } } as never) as { id: string }
+            await ctx.session.update({ sessionID: id, archived: true } as never)
+            return id
           },
+          sessionExists: async id => { try { await ctx.session.get({ sessionID: id as never }); return true } catch { return false } },
+          inSession: async (id, prompt) => String((await ctx.session.generate({ sessionID: id, prompt } as never) as { text?: string })?.text ?? ""),
+        }, ctx.storage as unknown as KV, String(ctx.location?.directory ?? ""))
+        const topOfMind = new TopOfMind({
+          generate: (model, prompt) => Promise.race([
+            fast.ask(model, prompt),
+            new Promise<never>((_, reject) => setTimeout(() => reject(new Error("no answer within 20 s")), 20_000).unref?.()),
+          ]),
           warn,
         })
         /** The fast model for a session on this provider ("auto": the provider's own small model). */
@@ -397,7 +405,7 @@ export function createPlugin(): Plugin.Plugin {
         }
         const lifetimeOf = lifetimes(() => (ctx.model as unknown as { list(input: unknown): Promise<unknown> }).list({ types: ["chat"] }))
         registrations.push(await ctx.session.hook("compaction", async input => { notes.compacted(input.sessionID); attached.delete(input.sessionID); guides(input) }))
-        registrations.push(await ctx.session.hook("generate", async input => { guides(input) }))
+        registrations.push(await ctx.session.hook("generate", async input => { if (!fast.strip(input)) guides(input) }))
         registrations.push(await ctx.session.hook("context", async input => {
           const current = settings.current()
           const tail: string[] = []
